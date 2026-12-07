@@ -2,12 +2,11 @@
 //
 // GET → { tags: [{ slug, label, color, display_order, count }, ...] }
 //
-// `count` is het aantal klanten met deze tag die ALS KLANT een e-mail hebben
-// (customers.email IS NOT NULL AND <> ''). Dit matcht de verwachting in de
-// Massabericht-dropdown: hoeveel klanten zou een filter op deze tag opleveren
-// voor een mail-campagne. De uiteindelijke verzendcount kan iets lager zijn
-// (plus dedup op e-mail + afmeldingen in planCampagne), dit getal is
-// bedoeld als vooraf-inschatting.
+// `count` is het aantal LEADS dat je in Massabericht krijgt als je op deze
+// tag filtert. Dat is géén simpele count van customer_tags: leads.customer_id
+// is in praktijk leeg (bij alle 12.667 leads null), dus we matchen op
+// lower(email) tussen de getagde klanten en de leads. Zo komt dit getal
+// exact overeen met wat de preview in planCampagne/zoekSegment oplevert.
 //
 // Auth: verifyAdmin(req) — consistent met customer-tag.js en de andere
 // customer-endpoints (ADMIN_ROLES).
@@ -38,13 +37,33 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: defErr.message });
     }
 
-    // 2) Alle (customer_id, tag_slug) rijen — join customer.email om leeg uit
-    //    te filteren. Dedup op customer_id per tag (al via UNIQUE constraint,
-    //    maar de inner-join kan alsnog meerdere rijen geven als customer twee
-    //    keer gekoppeld zou zijn; we deduppen defensief in JS).
+    // 2) Alle e-mailadressen die in leads voorkomen (lowercased set). Deze
+    //    bepalen of een getagde klant in Massabericht kan worden geraakt —
+    //    ongeacht of leads.customer_id gevuld is.
+    const leadEmailSet = new Set();
+    for (let van = 0; van < 100000; van += 1000) {
+      const { data, error } = await supabaseAdmin
+        .from('leads')
+        .select('email')
+        .not('email', 'is', null)
+        .is('verwijderd_op', null)
+        .range(van, van + 999);
+      if (error) {
+        console.error('[customer-tags-list] leads email fetch error:', error.message);
+        return res.status(500).json({ error: error.message });
+      }
+      for (const r of data || []) {
+        const e = String(r?.email || '').trim().toLowerCase();
+        if (e) leadEmailSet.add(e);
+      }
+      if (!data || data.length < 1000) break;
+    }
+
+    // 3) Alle (tag_slug, customer.email) rijen — join customer.email om leeg
+    //    uit te filteren, archived/anonymized overslaan.
     const { data: links, error: linkErr } = await supabaseAdmin
       .from('customer_tags')
-      .select('tag_slug, customers!inner(id, email, archived_at, anonymized_at)')
+      .select('tag_slug, customers!inner(email, archived_at, anonymized_at)')
       .not('customers.email', 'is', null)
       .is('customers.archived_at', null)
       .is('customers.anonymized_at', null);
@@ -53,16 +72,18 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: linkErr.message });
     }
 
-    // 3) Tel klanten per tag (dedup op customer_id, skip lege e-mails).
+    // 4) Tel per tag de unieke (lowercase) e-mailadressen die OOK in de
+    //    leads-set zitten. Zo matcht het getal in de dropdown exact met de
+    //    preview van het filter.
     const perTag = new Map();
     for (const row of links || []) {
-      const email = String(row?.customers?.email || '').trim();
+      const email = String(row?.customers?.email || '').trim().toLowerCase();
       if (!email) continue;
+      if (!leadEmailSet.has(email)) continue;
       const slug = row.tag_slug;
-      const cid  = row?.customers?.id;
-      if (!slug || !cid) continue;
+      if (!slug) continue;
       if (!perTag.has(slug)) perTag.set(slug, new Set());
-      perTag.get(slug).add(cid);
+      perTag.get(slug).add(email);
     }
 
     const tags = (defs || []).map((d) => ({
