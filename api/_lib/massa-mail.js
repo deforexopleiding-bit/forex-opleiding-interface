@@ -233,53 +233,60 @@ async function alleLeads(sb, ids = null, f = null) {
   const alleBronnen = f?.import_bron === 'alle';
   const tagSlugs    = f?.tag_slugs || [];
 
-  // 2026-12-07: tag-filter — pre-fetch customer_ids met de tag. De getagde
-  // klanten zitten als geïmporteerde leads in de leads-tabel (meestal met
-  // bron='Import'), dus zonder deze pre-filter zouden ze door de
-  // import-uitsluiting weggevallen zijn (118 ipv ~580). Daarom slaat dit pad
-  // de bron-uitsluiting over.
-  let tagCustomerIds = null;
+  // 2026-12-07: tag-filter — pre-fetch de e-mailadressen van de getagde
+  // klanten en match later op lower(leads.email). leads.customer_id is in
+  // praktijk leeg (bij alle 12.667 leads null), dus een join op customer_id
+  // levert 0 rijen. De getagde klanten zitten als import-leads in de leads-
+  // tabel (bron='Import'), dus zonder deze pre-filter zouden ze door de
+  // import-uitsluiting weggevallen zijn. Daarom slaat dit pad de
+  // bron-uitsluiting over.
+  let tagEmailSet = null;
   if (tagSlugs.length) {
     const seen = new Set();
     for (let van = 0; van < 50000; van += 1000) {
       const { data, error } = await sb.from('customer_tags')
-        .select('customer_id')
+        .select('tag_slug, customers!inner(email, archived_at, anonymized_at)')
         .in('tag_slug', tagSlugs)
+        .not('customers.email', 'is', null)
+        .is('customers.archived_at', null)
+        .is('customers.anonymized_at', null)
         .range(van, van + 999);
       if (error) return { data: [], error };
-      for (const r of data || []) if (r.customer_id) seen.add(r.customer_id);
+      for (const r of data || []) {
+        const e = String(r?.customers?.email || '').trim().toLowerCase();
+        if (e) seen.add(e);
+      }
       if (!data || data.length < 1000) break;
     }
-    tagCustomerIds = Array.from(seen);
-    // Geen klant matcht de tag → geen leads matchen. Geef lege set terug
-    // zonder onnodige leads-fetch.
-    if (tagCustomerIds.length === 0) return { data: [], error: null };
+    tagEmailSet = seen;
+    // Geen e-mail van een getagde klant → geen leads matchen.
+    if (tagEmailSet.size === 0) return { data: [], error: null };
   }
 
   const basis = () => {
     if (batches.length) return sb.from('leads').select(LEAD_VELDEN + ', import_batch, uitgenodigd_op').in('import_batch', batches);
     let q = sb.from('leads').select(LEAD_VELDEN);
-    // Tag-filter: alleen leads van de klanten met de tag. Import-uitsluiting
-    // bewust overgeslagen — de tag bepaalt de doelgroep.
-    if (tagCustomerIds && tagCustomerIds.length) {
-      q = q.in('customer_id', tagCustomerIds);
-      return q;
-    }
+    // Tag-filter: haal leads zonder bron-uitsluiting op; de e-mail-match
+    // na de fetch bepaalt de doelgroep.
+    if (tagEmailSet && tagEmailSet.size) return q;
     // Bestaand gedrag: sluit import-leads uit tenzij user daar expliciet voor
     // koos (bron Import gekozen, of import_bron='alle').
     if (!importBron && !alleBronnen) q = q.or('bron.is.null,bron.not.in.(' + IMPORT_BRONNEN.join(',') + ')');
     return q;
   };
   const uit = [];
-  // Bij een tag-filter kan de set fors groter zijn dan 50k niet, maar we
-  // hebben al een harde cap op customer_ids.length (meestal < 1000), dus de
-  // pageing is primair voor niet-getagde paden.
   for (let van = 0; van < 50000; van += 1000) {
     const { data, error } = await basis().is('verwijderd_op', null)
       .order('aangemaakt', { ascending: false }).range(van, van + 999);
     if (error) return { data: uit, error };
     uit.push(...(data || []));
     if (!data || data.length < 1000) break;
+  }
+  // Tag-filter: match leads op lower(email) tegen de getagde klant-emails.
+  // Doen we hier (JS) omdat PostgREST .in() case-sensitive is en leads.email
+  // niet gegarandeerd lowercased is.
+  if (tagEmailSet && tagEmailSet.size) {
+    return { data: uit.filter((l) => tagEmailSet.has(String(l.email || '').trim().toLowerCase())), error: null };
   }
   return { data: uit, error: null };
 }
