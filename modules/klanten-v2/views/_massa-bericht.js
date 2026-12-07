@@ -97,8 +97,13 @@
     if (f.massa_modus) uit.massa = { modus: f.massa_modus, dagen: Number(f.massa_dagen) || 30, campagne_id: f.massa_campagne || '' };
     if (f.lead_ids && f.lead_ids.length) uit.lead_ids = f.lead_ids;
     // GHL-import (2026-10-26): één batch + wel/niet al uitgenodigd.
-    if (f.import_batch) uit.import_batch = [Number(f.import_batch)];
-    if (f.import_batch && f.uitgenodigd) uit.uitgenodigd = f.uitgenodigd;
+    // 2026-12-07: 'alle' = import-leads expliciet includeren (import_bron sentinel).
+    if (f.import_batch === 'alle') uit.import_bron = 'alle';
+    else if (f.import_batch) uit.import_batch = [Number(f.import_batch)];
+    if (f.import_batch && f.import_batch !== 'alle' && f.uitgenodigd) uit.uitgenodigd = f.uitgenodigd;
+    // 2026-12-07: tag-filter (customer_tags.tag_slug) — bestanden zonder
+    // customer-koppeling matchen niet, dat is bewust (de tag zit op klant).
+    if (f.tag_slug) uit.tag_slugs = [f.tag_slug];
     return uit;
   }
   function datum(iso) {
@@ -157,11 +162,13 @@
       ${sel('massa_modus', [['', 'niet filteren'], ['nooit', 'uitsluiten: ooit gehad'], ['dagen', 'uitsluiten: laatste N dagen'], ['campagne', 'uitsluiten: in campagne…'], ['alleen_gehad', 'alleen wie er al één kreeg']], f.massa_modus, 'Al massabericht gehad')}
       ${f.massa_modus === 'dagen' ? `<label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--text-3)">Aantal dagen
         <input type="number" min="1" max="3650" class="ib-input" data-mb-f="massa_dagen" value="${esc(f.massa_dagen || 30)}" style="font-size:12.5px"></label>` : ''}
-      ${sel('import_batch', [['', 'geen (zonder import-leads)'], ...Array.from({ length: 24 }, (_, i) => [String(i + 1), 'batch ' + (i + 1)])], f.import_batch, 'Importbatch (GHL)')}
-      ${f.import_batch ? sel('uitgenodigd', [['', 'alle'], ['nee', 'nog niet uitgenodigd'], ['ja', 'al uitgenodigd']], f.uitgenodigd, 'Webinar-uitnodiging') : ''}
+      ${sel('import_batch', [['', 'zonder import-leads (standaard)'], ['alle', 'alle (ook import-leads)'], ...Array.from({ length: 24 }, (_, i) => [String(i + 1), 'batch ' + (i + 1)])], f.import_batch, 'Importbatch (GHL)')}
+      ${(f.import_batch && f.import_batch !== 'alle') ? sel('uitgenodigd', [['', 'alle'], ['nee', 'nog niet uitgenodigd'], ['ja', 'al uitgenodigd']], f.uitgenodigd, 'Webinar-uitnodiging') : ''}
+      ${sel('tag_slug', [['', 'geen (op tag filteren uit)'], ...((st.tags || []).map((t) => [t.slug, `${t.label} (${t.count})`]))], f.tag_slug, 'Tag (klant)')}
       ${f.massa_modus === 'campagne' ? sel('massa_campagne', [['', '— kies campagne —'], ...(st.campagnes || []).map((c) => [c.id, c.naam + ' · ' + datum(c.aangemaakt_op)])], f.massa_campagne, 'Campagne') : ''}
     </div>
-    ${f.import_batch && f.toestemming === 'ja' ? `<div style="margin-top:8px;font-size:12px;padding:6px 10px;border-radius:8px;background:var(--amber-soft,#fff4e0);color:var(--text-2)">Import-leads hebben geen toestemmingsvinkje uit een aanmeldformulier. Met <b>Toestemming (aanmelding) = ja</b> vallen ze allemaal weg; zet dat filter op <b>alle</b> als je deze batch wilt uitnodigen.</div>` : ''}
+    ${(f.import_batch && f.import_batch !== 'alle') && f.toestemming === 'ja' ? `<div style="margin-top:8px;font-size:12px;padding:6px 10px;border-radius:8px;background:var(--amber-soft,#fff4e0);color:var(--text-2)">Import-leads hebben geen toestemmingsvinkje uit een aanmeldformulier. Met <b>Toestemming (aanmelding) = ja</b> vallen ze allemaal weg; zet dat filter op <b>alle</b> als je deze batch wilt uitnodigen.</div>` : ''}
+    ${f.tag_slug ? `<div style="margin-top:8px;font-size:12px;padding:6px 10px;border-radius:8px;background:var(--surface-2,#f6f8fa);color:var(--text-2)">Tag-selectie overrult de Importbatch-dropdown en neemt import-leads automatisch mee. Alleen leads met een gekoppelde klant matchen de tag.</div>` : ''}
     ${f.lead_ids && f.lead_ids.length ? `<div style="margin-top:8px;font-size:12px;padding:6px 10px;border-radius:8px;background:var(--surface-2,#f6f8fa);display:inline-flex;gap:8px;align-items:center">Alleen je eigen selectie (${f.lead_ids.length} leads) <button type="button" class="btn btn-ghost btn-sm" data-mb-actie="selectie-los" style="padding:0 6px">✕ alle leads</button></div>` : ''}
     <div style="margin-top:6px"><button type="button" class="btn btn-ghost btn-sm" data-mb-actie="filters-wis">Filters terugzetten</button></div>`;
   }
@@ -694,7 +701,7 @@
     st = {
       tab: 'nieuw', stap: 'selectie', vraag: 0,
       filter: { ...STANDAARD_FILTER, ...(o.filter || {}), lead_ids: Array.isArray(o.leadIds) ? o.leadIds.slice(0, 5000) : [] },
-      items: [], gekozen: new Set(), opties: null, campagnes: [], laden: true, laadFout: null, tabelOntbreekt: false,
+      items: [], gekozen: new Set(), opties: null, campagnes: [], tags: [], laden: true, laadFout: null, tabelOntbreekt: false,
       bericht: { naam: '', kanaal: 'email', soort: '', onderwerp: '', html: '', blokken: null, sjabloonNaam: null, portie: 100, sjabloon_id: null, wa_template: '', wa_param2: '', wa_vervolg_ja: VERVOLG_JA, wa_vervolg_ja_link: '', wa_vervolg_nee: VERVOLG_NEE },
       wa: { laden: false, geladen: false, fout: null, templates: [], waba: null, portie: null, dagMax: null },
       sj: { laden: false, geladen: false, fout: null, lijst: [] },
@@ -714,6 +721,22 @@
     document.addEventListener('keydown', onKey, true);
     render();
     laadSelectie();
+    laadTags();
+  }
+
+  // 2026-12-07: Tag-dropdown wordt eenmaal per open() gevuld via het nieuwe
+  // customer-tags-list endpoint. Fail-soft: zonder antwoord blijft de
+  // dropdown gewoon de "geen"-optie tonen; de rest van het scherm werkt.
+  async function laadTags() {
+    try {
+      const j = await api('/api/customer-tags-list');
+      if (!st) return;
+      st.tags = Array.isArray(j.tags) ? j.tags.filter((t) => t && t.slug) : [];
+      if (st.stap === 'selectie' && st.tab === 'nieuw') render();
+    } catch (e) {
+      // Fail-soft — tag-dropdown blijft leeg, rest van het filter werkt.
+      console.warn('[massa-bericht] tags laden mislukt:', e && (e.message || e));
+    }
   }
 
   window.MassaBericht = { open, sluit, _intern: { berichtFout, filterVoorApi, onbekendeVars, waVoorbeeld, STANDAARD_FILTER } };

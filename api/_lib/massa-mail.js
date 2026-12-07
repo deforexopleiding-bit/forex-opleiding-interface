@@ -115,6 +115,13 @@ export function normaliseerFilter(raw = {}) {
     lead_ids: lijst(r.lead_ids).filter((id) => UUID_RE.test(id)).slice(0, MAX_ONTVANGERS),
     import_batch: lijst(r.import_batch).map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 99),
     uitgenodigd: keuze(r.uitgenodigd, ['ja', 'nee']),
+    // 2026-12-07: "alle" sentinel laat import-leads WEL meedoen zonder dat je
+    // ze op batch hoeft te filteren. Normale keuzes zijn een specifieke batch
+    // (import_batch=[N]) of leeg (import-leads uitsluiten — bestaand gedrag).
+    import_bron: keuze(r.import_bron, ['alle']),
+    // 2026-12-07: tag-filter op customer_tags.tag_slug — join leads→customers.
+    // Alleen slugs met [a-z0-9_-] (SLUG_RE patroon uit customer-tag.js).
+    tag_slugs: lijst(r.tag_slugs).map((s) => String(s).trim().toLowerCase()).filter((s) => /^[a-z0-9_-]+$/.test(s)),
   };
 }
 
@@ -218,16 +225,55 @@ async function alleLeads(sb, ids = null, f = null) {
     return inBlokken(ids, (d) => sb.from('leads').select(LEAD_VELDEN).in('id', d).is('verwijderd_op', null));
   }
   // Importbatch gekozen → alleen die batch (met de importvelden). Anders de
-  // import-leads eruit, tenzij de bron Import(-telefoon) expliciet gekozen is.
-  const batches = f?.import_batch || [];
-  const importBron = (f?.bron || []).some((b) => IMPORT_BRONNEN.includes(b));
+  // import-leads eruit, tenzij de bron Import(-telefoon) expliciet gekozen is,
+  // of de gebruiker koos import_bron='alle', of er is een tag-filter actief
+  // (dan bepaalt de tag de doelgroep en moet de uitsluiting niet knippen).
+  const batches     = f?.import_batch || [];
+  const importBron  = (f?.bron || []).some((b) => IMPORT_BRONNEN.includes(b));
+  const alleBronnen = f?.import_bron === 'alle';
+  const tagSlugs    = f?.tag_slugs || [];
+
+  // 2026-12-07: tag-filter — pre-fetch customer_ids met de tag. De getagde
+  // klanten zitten als geïmporteerde leads in de leads-tabel (meestal met
+  // bron='Import'), dus zonder deze pre-filter zouden ze door de
+  // import-uitsluiting weggevallen zijn (118 ipv ~580). Daarom slaat dit pad
+  // de bron-uitsluiting over.
+  let tagCustomerIds = null;
+  if (tagSlugs.length) {
+    const seen = new Set();
+    for (let van = 0; van < 50000; van += 1000) {
+      const { data, error } = await sb.from('customer_tags')
+        .select('customer_id')
+        .in('tag_slug', tagSlugs)
+        .range(van, van + 999);
+      if (error) return { data: [], error };
+      for (const r of data || []) if (r.customer_id) seen.add(r.customer_id);
+      if (!data || data.length < 1000) break;
+    }
+    tagCustomerIds = Array.from(seen);
+    // Geen klant matcht de tag → geen leads matchen. Geef lege set terug
+    // zonder onnodige leads-fetch.
+    if (tagCustomerIds.length === 0) return { data: [], error: null };
+  }
+
   const basis = () => {
     if (batches.length) return sb.from('leads').select(LEAD_VELDEN + ', import_batch, uitgenodigd_op').in('import_batch', batches);
     let q = sb.from('leads').select(LEAD_VELDEN);
-    if (!importBron) q = q.or('bron.is.null,bron.not.in.(' + IMPORT_BRONNEN.join(',') + ')');
+    // Tag-filter: alleen leads van de klanten met de tag. Import-uitsluiting
+    // bewust overgeslagen — de tag bepaalt de doelgroep.
+    if (tagCustomerIds && tagCustomerIds.length) {
+      q = q.in('customer_id', tagCustomerIds);
+      return q;
+    }
+    // Bestaand gedrag: sluit import-leads uit tenzij user daar expliciet voor
+    // koos (bron Import gekozen, of import_bron='alle').
+    if (!importBron && !alleBronnen) q = q.or('bron.is.null,bron.not.in.(' + IMPORT_BRONNEN.join(',') + ')');
     return q;
   };
   const uit = [];
+  // Bij een tag-filter kan de set fors groter zijn dan 50k niet, maar we
+  // hebben al een harde cap op customer_ids.length (meestal < 1000), dus de
+  // pageing is primair voor niet-getagde paden.
   for (let van = 0; van < 50000; van += 1000) {
     const { data, error } = await basis().is('verwijderd_op', null)
       .order('aangemaakt', { ascending: false }).range(van, van + 999);
@@ -248,6 +294,7 @@ export async function zoekSegment(sb, filterRaw, { nu = new Date() } = {}) {
   const { data: leads, error } = await alleLeads(sb, f.lead_ids.length ? f.lead_ids : null, f);
   if (error) {
     if (f.import_batch.length && ['42703', 'PGRST204'].includes(String(error.code))) throw new Error('Importkolommen ontbreken: draai eerst 2026-10-26-leads-ghl-import.sql');
+    if (f.tag_slugs.length && tabelOntbreekt(error)) throw new Error('customer_tags ontbreekt: draai migratie 012_klanten_module_foundation.sql');
     throw new Error('leads lezen: ' + error.message);
   }
   const ids = leads.map((l) => l.id);
