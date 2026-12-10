@@ -26,6 +26,12 @@ import {
   executeResumeDunningStep,
 } from './dunning-step-executors.js';
 import { markOverdue } from './mentor-ledger-engine.js';
+import {
+  readMaxSendsPerTickSetting,
+  isRateLimitFout,
+  restVanRonde,
+  isAlVerstuurd,
+} from './dunning-tick-spreiding.js';
 import { laadIncassoUitsluiting, filterIncassoTermijnfacturen } from './incasso-termijnfacturen.js';
 import { resetJoostCountersForCustomer } from './dunning-arrangement-hooks.js';
 import {
@@ -1353,6 +1359,15 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
   const dayStartIso    = zonedDayStartIso(todayIso);
   const sendsToday     = await countSendsTodayByCustomer(runCustomerIds, dayStartIso);
 
+  // ── SPREIDING per tick (zie _lib/dunning-tick-spreiding.js) ─────────────
+  // Plafond per kanaal per uurlijkse tick + rem na een Meta-429. Wat er niet
+  // meer in past, blijft staan (pointer + next_action_at ongewijzigd) en gaat
+  // het volgende uur — zo komt een inhaalgolf gespreid over de kantooruren.
+  const maxPerTick = await readMaxSendsPerTickSetting(supabaseAdmin);
+  const tickSends  = { whatsapp: 0, email: 0 };
+  let waGeremd     = false;
+  let tickUitgesteld = 0;
+
   for (const run of runs || []) {
     if (elapsed(startedAt) > abortMs) break;
 
@@ -1748,10 +1763,43 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
           break;
         }
 
+        // ── Tick-plafond + 429-rem (alleen send-stappen) ─────────────────
+        // Zelfde gedrag als de kantooruren-guard: niets muteren, volgende
+        // tick probeert opnieuw. Geen logregel per run (zou per uur tientallen
+        // regels geven); de engine-samenvatting telt het.
+        if (isSendStep(currentStep.step_type)) {
+          const chan = channelOfStepType(currentStep.step_type);
+          if ((chan === 'whatsapp' && waGeremd)
+              || (chan && Number.isFinite(maxPerTick[chan]) && tickSends[chan] >= maxPerTick[chan])) {
+            tickUitgesteld++;
+            break;
+          }
+        }
+
+        // ── Al verstuurd? (idempotentie per run+stap) ────────────────────
+        // De e-mail van een ronde kan al mee zijn gegaan toen de WhatsApp
+        // ervoor faalde. Komt de WhatsApp later alsnog door, dan schuift de
+        // pointer naar die e-mail — die mag dan NIET een tweede keer weg.
+        let alVerstuurd = false;
+        if (isSendStep(currentStep.step_type)) {
+          try {
+            alVerstuurd = await isAlVerstuurd(supabaseAdmin, run.id, currentStep);
+          } catch (e) {
+            console.warn('[dunning-engine] al-verstuurd-check faalt, stap deze tick overgeslagen:', run.id, e?.message || e);
+            break;
+          }
+        }
+
         // Execute step.
         const execArgs = { supabaseAdmin, run, step: currentStep, customer, openInvoices };
         let stepResult;
-        switch (currentStep.step_type) {
+        if (alVerstuurd) {
+          stepResult = {
+            status: 'ok',
+            log_event: 'send_skipped_already_sent',
+            log_payload: { step_type: currentStep.step_type, reason: 'deze stap van de run is al verstuurd' },
+          };
+        } else switch (currentStep.step_type) {
           case 'email':
             stepResult = await executeEmailStep(execArgs);
             break;
@@ -1822,6 +1870,53 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
               reason: decision.log_payload.reason,
             });
           }
+          if (currentStep.step_type === 'whatsapp' && isRateLimitFout(stepResult)) {
+            waGeremd = true;   // Meta zegt "rustiger": deze tick geen WhatsApp meer
+          }
+
+          // ── De rest van dezelfde ronde (e-mail) gaat WEL ──────────────
+          // Pointer blijft op de gefaalde WhatsApp (retry/escalatie zoals
+          // altijd); de e-mail die erop volgt gaat nu mee, met dezelfde
+          // poorten: ladder, dagcap, tick-plafond, al-verstuurd.
+          for (const volg of restVanRonde(steps, currentStep)) {
+            const vChan = channelOfStepType(volg.step_type);
+            try {
+              if (!vChan) break;
+              const vTier = resolveStepTierDays(volg, tplById.get(volg?.config?.template_id) || null, ladder);
+              const vSigned = daysOverdueSigned(agg?.oldest_due_iso || null, todayIso);
+              if (vTier != null && vSigned != null && vSigned < vTier) break;
+              const vUsed = (sendsToday.get(run.customer_id) || {})[vChan] || 0;
+              if (Number.isFinite(maxSendsPerDay[vChan]) && vUsed >= maxSendsPerDay[vChan]) break;
+              if (Number.isFinite(maxPerTick[vChan]) && tickSends[vChan] >= maxPerTick[vChan]) { tickUitgesteld++; break; }
+              if (await isAlVerstuurd(supabaseAdmin, run.id, volg)) continue;
+              const vArgs = { supabaseAdmin, run, step: volg, customer, openInvoices };
+              const vRes = vChan === 'email' ? await executeEmailStep(vArgs) : await executeWhatsappStep(vArgs);
+              await supabaseAdmin.from('dunning_log').insert({
+                run_id: run.id,
+                step_id: volg.id,
+                event_type: vRes.log_event,
+                payload: { ...(vRes.log_payload || {}), na_mislukte_stap: currentStep.id },
+              });
+              if (isAanmaningSendSuccess(vRes)) {
+                tickSends[vChan] += 1;
+                const cur = sendsToday.get(run.customer_id) || { whatsapp: 0, email: 0 };
+                cur[vChan] += 1;
+                sendsToday.set(run.customer_id, cur);
+                try {
+                  const { isAutoEnabled, ensurePipelineCustomer, setStage } = await import('./dunning-pipeline.js');
+                  if (await isAutoEnabled('on_bulk_sent_to_aangemaand')) {
+                    await ensurePipelineCustomer(run.customer_id);
+                    await setStage(run.customer_id, 'aangemaand', 'engine_sent', 'auto:engine', { onlyIfFrom: 'nieuw' });
+                  }
+                } catch (e) {
+                  console.warn('[dunning-engine] stage-hook (rest van ronde) fail-soft:', run.customer_id, e?.message || e);
+                }
+              }
+            } catch (e) {
+              console.warn('[dunning-engine] rest-van-ronde fail-soft:', run.id, volg.id, e?.message || e);
+              break;
+            }
+          }
           break;   // stop binnenlus voor deze run; volgende cron pikt op (retry) of mens moet ingrijpen (escalate)
         }
 
@@ -1871,6 +1966,7 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
             const cur = sendsToday.get(run.customer_id) || { whatsapp: 0, email: 0 };
             cur[chan] += 1;
             sendsToday.set(run.customer_id, cur);
+            tickSends[chan] += 1;
           }
         }
 
@@ -2061,6 +2157,12 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
       });
       console.error('[dunning-engine] advance failed', run.id, e?.message);
     }
+  }
+
+  if (tickUitgesteld > 0 || waGeremd) {
+    console.log('[dunning-engine] spreiding:', JSON.stringify({
+      verstuurd_deze_tick: tickSends, plafond: maxPerTick, uitgesteld: tickUitgesteld, wa_geremd_na_429: waGeremd,
+    }));
   }
 
   return advanced;

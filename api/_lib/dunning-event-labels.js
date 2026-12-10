@@ -45,6 +45,11 @@ const KNOWN = Object.freeze({
   whatsapp_skipped_conv_create_failed:  { title: 'WhatsApp overgeslagen: gesprek kon niet worden aangemaakt' },
   whatsapp_skipped_sandbox_guard:       { title: 'WhatsApp overgeslagen (sandbox-mode)' },
   whatsapp_skipped_template_error:      { title: 'WhatsApp overgeslagen: template-fout' },
+  whatsapp_failed_param_mismatch:       { title: 'WhatsApp niet verstuurd: parameters passen niet bij de goedgekeurde Meta-template' },
+  whatsapp_failed_no_payment_link:      { title: 'WhatsApp niet verstuurd: betaallink kon niet worden opgehaald' },
+  whatsapp_failed_meta_lookup:          { title: 'WhatsApp niet verstuurd: Meta-template niet leesbaar' },
+  send_skipped_already_sent:            { title: 'Stap al eerder verstuurd — overgeslagen' },
+  duwtje_sent:                          { title: 'Vriendelijk duwtje verstuurd (factuur nog niet vervallen)' },
 
   // ── Task ────────────────────────────────────────────────────────────────
   task_created:              { title: 'Taak aangemaakt (workflow)' },
