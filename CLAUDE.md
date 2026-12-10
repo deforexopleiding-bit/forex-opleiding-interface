@@ -1111,7 +1111,26 @@ Lopend op Vercel:
   alleen nog in de dagelijkse digest; het real-time alarm meldt alleen
   stilgevallen cron / onverklaard niet-verstuurde reminders (max 1×/uur).
   NIET terugzetten naar een alarm per mislukte poging (gaf 95 mails/dag).
-- /api/cron-dunning-engine (0 9 * * *) — automatische aanmaan-engine.
+- AANMAANMOTOR 10 dec 2026 (Maxim): WhatsApp-parameters komen uit de MAPPING van de goedgekeurde
+  Meta-template (`whatsapp_meta_templates.meta_param_mapping`, `api/_lib/dunning-meta-params.js`), NIET uit de
+  bewerkbare CRM-body (die drift gaf twee keer weken #132000). Aantal ≠ Meta-tekst → niets naar Meta
+  (`whatsapp_failed_param_mismatch`). Betaallink niet op te halen → failed (retry), nooit een lege parameter.
+  Faalt de WhatsApp van een ronde, dan gaat de e-mail van die ronde toch (`restVanRonde`); later nooit dubbel
+  (`isAlVerstuurd` per run+stap). Spreiding: max per uurlijkse tick (`app_settings.dunning_max_sends_per_tick`,
+  standaard 15 WA / 30 mail) + rem na een Meta-429 (`api/_lib/dunning-tick-spreiding.js`).
+  Bewaking: `/api/cron-dunning-gezondheid` (50 7,13 * * * UTC) mailt enkel bij een probleem (uren niets
+  verstuurd terwijl er werk klaarstaat, herhaalde template-fout, 429's, runs op "mens nodig"); grenzen in
+  `app_settings.dunning_gezondheid`.
+- VRIENDELIJK DUWTJE (10 dec 2026): `/api/cron-dunning-duwtje` (10,40 7-18 * * * UTC) — 7 dagen na de
+  factuurdatum een WhatsApp (`betaalherinnering_vriendelijk_v1`, klantnummer) als de factuur open en NOG NIET
+  vervallen is. Max 1 per factuur (`dunning_duwtjes`, PK invoice_id, claim-dan-verstuur). Nooit bij lopende/
+  gepauzeerde aanmaanrun, betaalafspraak, LMS-stilte (on hold), incasso, Iris-belofte, open actie, Joost-pauze op
+  het gesprek, test/gearchiveerd, gecrediteerd/betaald, of als de klant al een vervallen factuur heeft; per klant
+  max 1 WhatsApp per dag over alle stromen. Regels `api/_lib/dunning-duwtje.js`, IO `-server.js` (dient de template
+  zelf in bij 360dialog als `indienen`, verstuurt enkel bij `aan` + APPROVED + kantooruren). Elke ronde laat de
+  lijst achter in dunning_log (`duwtje_ronde`, run_id NULL) = dry-run. Telt mee in de dagcap van de motor.
+  Migratie docs/sql-migrations/2026-12-10-dunning-duwtje.sql (blokkerend voor verzenden).
+- /api/cron-dunning-engine (0 * * * *) — automatische aanmaan-engine.
   Selecteert wanbetalers per workflow-stap, respecteert
   `app_settings.dunning_cooldown_days` (default 7), skipt klanten met een
   actieve payment_arrangement, en kan pipeline-fase-triggers vuren

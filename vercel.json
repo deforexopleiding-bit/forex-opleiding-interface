@@ -9,6 +9,7 @@
       "memory": 1024
     },
     "api/cron-commissie-vrijgave.js": { "maxDuration": 300 },
+    "api/cron-dunning-duwtje.js": { "maxDuration": 120 },
     "api/follow-up-ghl-appointment-poll.js": {
       "maxDuration": 300,
       "memory": 1024
@@ -168,6 +169,10 @@
     {
       "path": "/api/cron-dunning-gezondheid",
       "schedule": "50 7,13 * * *"
+    },
+    {
+      "path": "/api/cron-dunning-duwtje",
+      "schedule": "10,40 7-18 * * *"
     },
     {
       "path": "/api/cron-incasso-auto",
