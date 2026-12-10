@@ -36,6 +36,7 @@
 
 import { renderTemplate, pickOldestInvoice } from './dunning-template-render.js';
 import { ensureInvoicePaymentLink, InvoicePaymentLinkError } from './invoice-payment-link.js';
+import { bouwMetaParameters, benodigdeSleutels, previewTekst } from './dunning-meta-params.js';
 
 // Placeholder-regex: matcht zowel legacy HOOFDLETTER-keys ({{NAAM}},
 // {{TOTAAL_BEDRAG}}) als nieuwe dot-notation ({{klant.voornaam}},
@@ -384,18 +385,47 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
     };
   }
 
+  // ── Goedgekeurde Meta-template + mapping laden (LEIDEND sinds 10 dec 2026) ──
+  // De mapping van de goedgekeurde Meta-template bepaalt welke parameters we
+  // sturen — niet de (bewerkbare) CRM-body. Zie _lib/dunning-meta-params.js.
+  // Fail-CLOSED: kunnen we de rij niet lezen, dan sturen we niets (een gok op
+  // de body-scan gaf twee keer weken van #132000).
+  let metaRij = null;
+  if (template.meta_template_name) {
+    try {
+      const { data: mr, error: mrErr } = await supabaseAdmin
+        .from('whatsapp_meta_templates')
+        .select('id, name, language, status, body_text, meta_param_mapping')
+        .eq('name', template.meta_template_name)
+        .eq('language', template.language || 'nl')
+        .maybeSingle();
+      if (mrErr) throw new Error(mrErr.message);
+      metaRij = mr || null;
+    } catch (e) {
+      return {
+        status: 'failed',
+        log_event: 'whatsapp_failed_meta_lookup',
+        log_payload: {
+          template_id: template.id,
+          meta_template_name: template.meta_template_name,
+          reason: 'whatsapp_meta_templates niet leesbaar: ' + (e?.message || 'onbekend'),
+        },
+      };
+    }
+  }
+
   // ── Betaal-link pre-fetch (fail-CLOSED) ──────────────────────────────
   // renderTemplate is synchroon; template-variables.js resolveVariables
   // leest invoice.payment_url voor {{factuur.betaal_link}} maar fetcht 'em
   // NIET zelf. Wij vullen 'em VÓÓR de render via ensureInvoicePaymentLink
   // (zelfde pattern als inbox-send-template.js r375).
   //
-  // Fail-CLOSED: als de body de placeholder gebruikt maar we kunnen geen
-  // link ophalen, sturen we het bericht NIET — een leeg link-slot geeft
-  // Meta #132000 of een kaal bericht met "…te betalen ." Skip + log
-  // zodat een mens 't opvangt via Open Acties.
-  const bodyStr = String(template.body || '');
-  if (bodyStr.includes('{{factuur.betaal_link}}')) {
+  // Nodig zodra de Meta-mapping OF de CRM-body de link gebruikt. Geen link →
+  // NIETS naar Meta (nooit een lege parameter): status 'failed' zodat de motor
+  // het morgen opnieuw probeert (TL kan even weg zijn) en het na drie keer bij
+  // een mens landt. De e-mail van dezelfde ronde gaat wel (engine).
+  const nodig = benodigdeSleutels(metaRij, template.body);
+  if (nodig.has('factuur.betaal_link')) {
     const oudsteInvoice = pickOldestInvoice(Array.isArray(openInvoices) ? openInvoices : []);
     if (!oudsteInvoice?.id) {
       return {
@@ -414,8 +444,8 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
         oudsteInvoice.payment_url = linkResult.payment_url;
       } else {
         return {
-          status: 'skipped',
-          log_event: 'whatsapp_skipped_no_payment_link',
+          status: 'failed',
+          log_event: 'whatsapp_failed_no_payment_link',
           log_payload: {
             template_id: template.id,
             meta_template_name: template.meta_template_name,
@@ -428,12 +458,13 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
       const code = linkErr instanceof InvoicePaymentLinkError ? linkErr.code : 'UNKNOWN';
       console.warn('[dunning-executor whatsapp] payment-link fetch fail:', oudsteInvoice.id, code, linkErr?.message);
       return {
-        status: 'skipped',
-        log_event: 'whatsapp_skipped_no_payment_link',
+        status: 'failed',
+        log_event: 'whatsapp_failed_no_payment_link',
         log_payload: {
           template_id: template.id,
           meta_template_name: template.meta_template_name,
           invoice_id: oudsteInvoice.id,
+          link_error_code: code,
           reason: 'ensureInvoicePaymentLink fout: ' + code + ' — ' + (linkErr?.message || 'onbekend'),
         },
       };
@@ -460,6 +491,42 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
       },
     };
   }
+
+  // ── Positionele Meta-parameters (mapping leidend, body-scan als terugval) ──
+  // Vóór dry-run en vóór de conv-lookup: een template die niet klopt mag
+  // nergens iets schrijven. Mismatch → 'failed' met leesbare reden; NOOIT
+  // een gok naar Meta.
+  const metaCtx = {
+    customer,
+    invoice:      pickOldestInvoice(Array.isArray(openInvoices) ? openInvoices : []),
+    openInvoices: Array.isArray(openInvoices) ? openInvoices : [],
+  };
+  const params = bouwMetaParameters({
+    metaRij,
+    dunningBody:   template.body,
+    variablesUsed: rendered.variables_used || {},
+    context:       metaCtx,
+  });
+  if (params.fout) {
+    console.warn('[dunning-executor whatsapp] PARAMETERS KLOPPEN NIET — niets naar Meta', {
+      template_id: template.id, meta_template_name: template.meta_template_name,
+      bron: params.bron, verwacht: params.verwacht, reden: params.fout.reden,
+    });
+    return {
+      status: 'failed',
+      log_event: 'whatsapp_failed_param_mismatch',
+      log_payload: {
+        template_id: template.id,
+        meta_template_name: template.meta_template_name,
+        param_bron: params.bron,
+        verwacht: params.verwacht,
+        keys: params.keys,
+        code: params.fout.code,
+        reason: params.fout.reden,
+      },
+    };
+  }
+  const klantTekst = previewTekst({ metaRij, context: metaCtx, terugval: rendered.body });
 
   // Supplemental customer-fetch: de dunning-engine SELECT bevat vandaag géén
   // `phone` en géén `is_test` (zie dunning-engine.js fetchCustomerOnly r770-
@@ -780,7 +847,7 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
   // Waarom niet de oude 5-key hardcoded filter? Dat brak zodra een template
   // dot-notation gebruikte (klant.*/factuur.*) — 0 params meegestuurd terwijl
   // Meta N verwachtte → #132000 "Number of parameters does not match".
-  const variables = buildMetaTemplateVariables(template.body, rendered.variables_used || {});
+  const variables = params.variables;
 
   // ─── EMPTY-PARAM GUARD (fail-loud, dekt Meta #131008) ─────────────────
   // Meta returnt #131008 als een positional parameter een lege string is
@@ -792,11 +859,7 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
   if (emptyIdx >= 0) {
     // Welk placeholder-slot is leeg? Herbouw de body-scan om de KEY-naam
     // (bv. 'factuur.dagen_overdue') te tonen, niet alleen de index.
-    let emptyKey = null;
-    try {
-      const diag = diagnoseTemplatePlaceholders(template.body);
-      emptyKey = diag.matched[emptyIdx] || null;
-    } catch (_) { /* diag-lookup mag nooit blokkeren */ }
+    const emptyKey = params.keys[emptyIdx] || null;
     console.warn('[dunning-executor whatsapp] EMPTY PARAM — skip send (voorkomt Meta #131008)', {
       template_id:        template.id,
       meta_template_name: template.meta_template_name,
@@ -823,7 +886,7 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
   // voor Meta #132000 — Meta verwacht het totale aantal placeholders,
   // wij sturen alleen wat matched. Log verandert GEEN gedrag; het maakt
   // toekomstige 132000-onderzoeken 1-query-in-plaats-van-uren.
-  try {
+  if (params.bron === 'body_scan') try {
     const diag = diagnoseTemplatePlaceholders(template.body);
     if (diag.n_missing > 0) {
       console.warn('[dunning-executor whatsapp] UNMATCHED PLACEHOLDERS — Meta zal #132000 gooien', {
@@ -948,7 +1011,7 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
   const templateVarsForDb = variables.length
     ? Object.fromEntries(variables.map((v, i) => [String(i + 1), v]))
     : null;
-  const previewBody = rendered.body ? String(rendered.body).slice(0, 1000) : null;
+  const previewBody = klantTekst ? String(klantTekst).slice(0, 1000) : null;
   let messageId = null;
   try {
     const { data: inserted, error: insErr } = await supabaseAdmin
@@ -1003,6 +1066,8 @@ export async function executeWhatsappStep({ supabaseAdmin, run, step, customer, 
       message_id: messageId,
       meta_wamid: wamid,
       variables_used: rendered.variables_used,
+      param_bron: params.bron,
+      param_keys: params.keys,
       phone_number_id: outboundPnId || null,
     },
   };

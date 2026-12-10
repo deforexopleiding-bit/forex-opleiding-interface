@@ -166,6 +166,10 @@
       "schedule": "0 * * * *"
     },
     {
+      "path": "/api/cron-dunning-gezondheid",
+      "schedule": "50 7,13 * * *"
+    },
+    {
       "path": "/api/cron-incasso-auto",
       "schedule": "15 9 * * *"
     },
