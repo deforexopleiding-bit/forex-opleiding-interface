@@ -200,3 +200,25 @@ test('factuur intussen betaald → niet sturen, rij overgeslagen', async () => {
   assert.equal(d.dunning_duwtjes[0].status, 'overgeslagen');
   assert.equal(r.mislukt[0].reden, 'betaald');
 });
+
+test('wachtrij staat in het spoor (zelfde factuurdatum → op factuurnummer) en vervaldag vandaag telt morgen als vervallen', async () => {
+  verzonden.length = 0;
+  const d = basisData();
+  d.app_settings[0].value = { aan: false, indienen: false, max_per_tick: 1 };
+  d.invoices = [factuur('9', 'B', { invoice_number: '2026 / 2488' }), factuur('1', 'A', { invoice_number: '2026 / 2466' })];
+  d.dunning_workflow_runs = [];
+  const db = maakDb(d);
+  const r = await runDuwtje({ db, nu: NU });
+  assert.deepEqual(r.kandidaten.map((k) => k.factuur), ['2026 / 2466']);
+  assert.deepEqual(r.wachtrij_lijst.map((k) => k.factuur), ['2026 / 2488']);
+  const spoor = db.tabellen.dunning_log.find((l) => l.event_type === 'duwtje_ronde');
+  assert.deepEqual(spoor.payload.wachtrij_lijst.map((k) => k.factuur), ['2026 / 2488']);
+
+  const d2 = basisData();
+  d2.invoices = [factuur('1', 'A', { due_date: '2026-12-10', issue_date: '2026-11-26' })];
+  const vandaag = await runDuwtje({ db: maakDb(d2), nu: NU, forceerDryRun: true });
+  assert.equal(vandaag.kandidaten.length, 1);
+  const morgen = await runDuwtje({ db: maakDb(d2), nu: new Date('2026-12-11T09:00:00Z'), forceerDryRun: true });
+  assert.equal(morgen.kandidaten.length, 0);
+  assert.equal(verzonden.length, 0);
+});
