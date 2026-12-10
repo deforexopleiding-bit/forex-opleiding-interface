@@ -374,7 +374,8 @@ export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = ne
       run_id: null, step_id: null, event_type: 'duwtje_ronde',
       payload: {
         modus: uit.modus, niet_verzonden_omdat: uit.niet_verzonden_omdat, template: uit.template,
-        kandidaten: uit.kandidaten, wachtrij: uit.wachtrij, overgeslagen: uit.overgeslagen,
+        kandidaten: uit.kandidaten, wachtrij: uit.wachtrij, wachtrij_lijst: uit.wachtrij_lijst,
+        overgeslagen: uit.overgeslagen,
         verstuurd: uit.verstuurd, mislukt: uit.mislukt, log,
       },
     });
