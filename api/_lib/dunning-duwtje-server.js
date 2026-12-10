@@ -310,7 +310,8 @@ export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = ne
   const kansKlanten = Array.from(new Set(facturen
     .filter((f) => f.due_date && String(f.due_date).slice(0, 10) >= vandaagIso)
     .map((f) => f.customer_id)));
-  const kansFacturen = facturen.filter((f) => kansKlanten.includes(f.customer_id));
+  const kansSet = new Set(kansKlanten);
+  const kansFacturen = facturen.filter((f) => kansSet.has(f.customer_id));
 
   let klantUitsluiting; let alGeduwd; let vandaagAlBericht;
   let blokkade = incassoUitsl.ok ? null : 'incasso-status niet leesbaar';
