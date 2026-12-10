@@ -597,6 +597,24 @@ async function countSendsTodayByCustomer(customerIds, dayStartIso) {
         .in('customer_id', slice));
       runRows.push(...rows);
     }
+
+    // 0) Vriendelijke duwtjes van vandaag tellen mee als WhatsApp (zelfde
+    //    telefoon, zelfde dag). Fail-soft: tabel ontbreekt → niets extra.
+    for (let i = 0; i < customerIds.length; i += CHUNK) {
+      const slice = customerIds.slice(i, i + CHUNK);
+      const { data: duw, error: duwErr } = await supabaseAdmin
+        .from('dunning_duwtjes')
+        .select('customer_id')
+        .in('customer_id', slice)
+        .eq('status', 'verstuurd')
+        .gte('verstuurd_op', dayStartIso);
+      if (duwErr) break;
+      for (const d of duw || []) {
+        const cur = out.get(d.customer_id) || { whatsapp: 0, email: 0 };
+        cur.whatsapp += 1;
+        out.set(d.customer_id, cur);
+      }
+    }
     if (!runRows.length) return out;
     const custByRun = new Map(runRows.map((r) => [r.id, r.customer_id]));
 
