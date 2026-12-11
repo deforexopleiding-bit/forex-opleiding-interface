@@ -1,7 +1,7 @@
 // api/cron-dunning-engine.js
 // Cron-endpoint: draait de dunning-engine (detecteert wanbetalers + advanced
-// actieve runs). Idempotent + time-budget-aware (50s abort) zodat Vercel 60s
-// hard timeout niet halverwege een mutatie knipt.
+// actieve runs). Idempotent + time-budget-aware (240 s abort, maxDuration 300 in vercel.json)
+// zodat de timeout niet halverwege een mutatie knipt.
 //
 // Auth: Authorization: Bearer $CRON_SECRET (checkCronAuth uit ./supabase.js,
 // zelfde patroon als /api/cron-finance-sync).
@@ -33,7 +33,9 @@ export default async function handler(req, res) {
   if (!cronAuth.ok) return res.status(cronAuth.status).json(cronAuth.body);
 
   try {
-    const result = await runEngine({ mode: 'cron' });
+    // 240 s: de pauze tussen WhatsApps (dunning-tick-spreiding) vraagt meer dan
+    // de oude 50 s; vercel.json geeft deze functie 300 s.
+    const result = await runEngine({ mode: 'cron', abortMs: 240_000 });
     console.log('[cron-dunning-engine]', JSON.stringify(result));
     return res.status(200).json(result);
   } catch (e) {

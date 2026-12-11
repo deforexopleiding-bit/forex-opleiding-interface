@@ -31,15 +31,15 @@ import { haalStilteStand, stilteBlokkade } from './lms-stilte.js';
 import { haalIrisPauzeStand, irisPauzeBlokkade } from './iris/joost-pauze.js';
 import { readOfficeHoursSetting, isWithinOfficeHours } from './dunning-office-hours.js';
 import { todayIsoInTz, zonedDayStartIso } from './dunning-overdue-guard.js';
-import { isRateLimitFout } from './dunning-tick-spreiding.js';
+import { isRateLimitFout, maakWaRem, readMaxSendsPerTickSetting, WA_WACHT_NA_429_MS } from './dunning-tick-spreiding.js';
 import { openAmount } from './dunning-template-render.js';
 
 const CHUNK = 200;
 const PAGE = 1000;
 const MAX_POGINGEN = 3;
-const PAUZE_MS = 2000;
+// Tijdsbudget van één ronde (de functie mag 300 s; marge voor het spoor).
+const BUDGET_MS = 240_000;
 
-const slaap = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function brokken(arr, n = CHUNK) {
   const uit = [];
@@ -285,9 +285,10 @@ async function laadVandaagAlBericht(db, klantIds, dagStartIso) {
 
 // ── 3. Eén ronde ─────────────────────────────────────────────────────────────
 
-export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = new Date() } = {}) {
+export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = new Date(), slaap, klok = () => Date.now() } = {}) {
+  const startOp = klok();
   const log = [];
-  const uit = { modus: 'dry_run', template: null, kandidaten: [], wachtrij: 0, overgeslagen: {}, verstuurd: [], mislukt: [], log };
+  const uit = { modus: 'dry_run', template: null, kandidaten: [], wachtrij: 0, overgeslagen: {}, verstuurd: [], mislukt: [], uitgesteld: [], log };
 
   const { bestaat, inst } = await leesInstellingen(db);
   uit.instellingen = { ...inst, bestaat };
@@ -358,13 +359,22 @@ export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = ne
       uit.niet_verzonden_omdat = 'geen dunning_templates-rij voor ' + inst.template_naam;
     } else {
       const { executeWhatsappStep } = await import('./dunning-step-executors.js');
+      // Zelfde rem als de motor: pauze tussen twee WhatsApps van het
+      // klantnummer, bij een 429 wachten + één herkansing (maakWaRem).
+      const tick = await readMaxSendsPerTickSetting(db);
+      const waRem = maakWaRem({ pauzeMs: tick.wa_pauze_ms, ...(slaap ? { slaap } : {}), klok });
       for (const inv of sel.kandidaten) {
-        const r = await verstuurEen(db, { inv, templateId, templateNaam: inst.template_naam, vandaagIso, executeWhatsappStep });
+        if (klok() - startOp + waRem.wachttijd() + WA_WACHT_NA_429_MS > BUDGET_MS) {
+          log.push('tijdsbudget van de ronde op — de rest volgt de volgende ronde');
+          break;
+        }
+        const r = await verstuurEen(db, { inv, templateId, templateNaam: inst.template_naam, vandaagIso, executeWhatsappStep, waRem });
         if (r.status === 'verstuurd') uit.verstuurd.push({ ...kandidaatRegel(inv), wamid: r.wamid || null });
+        else if (r.status === 'uitgesteld') uit.uitgesteld.push({ ...kandidaatRegel(inv), reden: r.reden });
         else uit.mislukt.push({ ...kandidaatRegel(inv), status: r.status, reden: r.reden });
-        if (r.rateLimit) { log.push('Meta 429 — rest van deze ronde gestopt'); break; }
-        await slaap(PAUZE_MS);
+        if (r.rateLimit) { log.push('429 van het klantnummer, ook na herkansing — rest van deze ronde gestopt'); break; }
       }
+      uit.wa_rem = waRem.stand();
     }
   }
 
@@ -376,14 +386,14 @@ export async function runDuwtje({ db = defaultDb, forceerDryRun = false, nu = ne
         modus: uit.modus, niet_verzonden_omdat: uit.niet_verzonden_omdat, template: uit.template,
         kandidaten: uit.kandidaten, wachtrij: uit.wachtrij, wachtrij_lijst: uit.wachtrij_lijst,
         overgeslagen: uit.overgeslagen,
-        verstuurd: uit.verstuurd, mislukt: uit.mislukt, log,
+        verstuurd: uit.verstuurd, mislukt: uit.mislukt, uitgesteld: uit.uitgesteld, wa_rem: uit.wa_rem || null, log,
       },
     });
   } catch (e) { console.warn('[dunning-duwtje] rondelog mislukt:', e?.message || e); }
   return uit;
 }
 
-async function verstuurEen(db, { inv, templateId, templateNaam, vandaagIso, executeWhatsappStep }) {
+async function verstuurEen(db, { inv, templateId, templateNaam, vandaagIso, executeWhatsappStep, waRem = null }) {
   // Claim: nieuwe rij, of een eerder mislukte opnieuw opnemen (voorwaardelijk).
   const nu = new Date().toISOString();
   let pogingen = 1;
@@ -424,13 +434,14 @@ async function verstuurEen(db, { inv, templateId, templateNaam, vandaagIso, exec
 
   let res;
   try {
-    res = await executeWhatsappStep({
+    const stuur = () => executeWhatsappStep({
       supabaseAdmin: db,
       run: { id: null, customer_id: inv.customer_id },
       step: { id: null, step_type: 'whatsapp', config: { template_id: templateId } },
       customer: inv.customers || { id: inv.customer_id },
       openInvoices: [vers],
     });
+    res = waRem ? await waRem.verstuur(stuur) : await stuur();
   } catch (e) {
     await zet({ status: 'mislukt', fout: 'executor: ' + (e?.message || e) });
     return { status: 'mislukt', reden: 'executor: ' + (e?.message || e) };
@@ -460,6 +471,12 @@ async function verstuurEen(db, { inv, templateId, templateNaam, vandaagIso, exec
     await zet({ status: 'overgeslagen', fout });
     return { status: 'overgeslagen', reden: fout };
   }
+  // 429 = afremmen, geen fout van de klant: de poging telt niet mee (pogingen
+  // terug), zodat de factuur gewoon in een volgende ronde opnieuw aan de beurt is.
+  if (res?.afgeremd === true || isRateLimitFout(res)) {
+    await zet({ status: 'mislukt', pogingen: pogingen - 1, fout: 'uitgesteld (429): ' + fout });
+    return { status: 'uitgesteld', reden: fout, rateLimit: true };
+  }
   await zet({ status: 'mislukt', fout });
-  return { status: 'mislukt', reden: fout, rateLimit: isRateLimitFout(res) };
+  return { status: 'mislukt', reden: fout, rateLimit: false };
 }

@@ -1121,6 +1121,11 @@ Lopend op Vercel:
   Bewaking: `/api/cron-dunning-gezondheid` (50 7,13 * * * UTC) mailt enkel bij een probleem (uren niets
   verstuurd terwijl er werk klaarstaat, herhaalde template-fout, 429's, runs op "mens nodig"); grenzen in
   `app_settings.dunning_gezondheid`.
+  429 (11 dec 2026): 360dialog weigert met "Too many requests for one number" als het KLANTNUMMER te snel
+  verstuurt (gemeten: ~4 s tussen sends → het 3e krijgt 429). `maakWaRem` (dunning-tick-spreiding.js) zet ≥10 s
+  tussen twee WhatsApps (`dunning_max_sends_per_tick.wa_pauze_sec`), bij een 429 30 s wachten + één herkansing +
+  pauze ×2. Blijft het 429 → event `whatsapp_rate_limited`: run ongemoeid, telt NIET als poging (motor en duwtje).
+  Motor-cron nu abortMs 240 s / maxDuration 300. Spoor per tick: `engine_spreiding` in dunning_log.
 - VRIENDELIJK DUWTJE (10 dec 2026): `/api/cron-dunning-duwtje` (10,40 7-18 * * * UTC) — 7 dagen na de
   factuurdatum een WhatsApp (`betaalherinnering_vriendelijk_v1`, klantnummer) als de factuur open en NOG NIET
   vervallen is. Max 1 per factuur (`dunning_duwtjes`, PK invoice_id, claim-dan-verstuur). Nooit bij lopende/
