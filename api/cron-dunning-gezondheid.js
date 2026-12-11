@@ -86,8 +86,12 @@ export default async function handler(req, res) {
       if (error) throw new Error(error.message);
       return groepeerFouten(data || []);
     });
-    const rateLimits = await veilig(() => tel((q) => q.eq('event_type', 'whatsapp_send_failed')
-      .eq('payload->>http_status', '429').gte('created_at', dag)));
+    // 429's: oude faal-events met http 429 + sinds 11 dec 'whatsapp_rate_limited'
+    // (afgeremd na de herkansing; telt niet als mislukte poging).
+    const rateLimits = await veilig(async () => (
+      await tel((q) => q.eq('event_type', 'whatsapp_send_failed').eq('payload->>http_status', '429').gte('created_at', dag))
+      + await tel((q) => q.eq('event_type', 'whatsapp_rate_limited').gte('created_at', dag))
+    ));
     const nieuwNa = await veilig(async () => {
       const { count, error } = await supabaseAdmin
         .from('dunning_workflow_runs')

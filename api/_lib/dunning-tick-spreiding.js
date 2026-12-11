@@ -19,14 +19,75 @@
 export const TICK_SETTING_KEY = 'dunning_max_sends_per_tick';
 export const DEFAULT_MAX_PER_TICK = Object.freeze({ whatsapp: 15, email: 30 });
 
-/** { whatsapp, email } uit de app_settings-waarde; onzin → default per kanaal. */
+// ── Pauze tussen twee WhatsApps (11 dec 2026) ───────────────────────────────
+// 360dialog weigert met HTTP 429 "Too many requests for one number" als één
+// AFZENDERnummer te snel na elkaar verstuurt. Gemeten op 11 dec: berichten
+// ~4 s uit elkaar → het 1e en 2e gaan, het 3e krijgt 429 (duwtje én motor).
+// Het gaat dus om het klantnummer zelf, niet om de ontvanger. Daarom: een
+// vaste pauze tussen twee sends, en bij een 429 even wachten, één keer
+// opnieuw, en de pauze voor de rest van deze ronde verdubbelen.
+// Instelbaar via app_settings dunning_max_sends_per_tick.wa_pauze_sec (1..60).
+export const DEFAULT_WA_PAUZE_MS = 10_000;
+export const WA_WACHT_NA_429_MS = 30_000;
+export const MAX_WA_PAUZE_MS = 60_000;
+
+/** { whatsapp, email, wa_pauze_ms } uit de app_settings-waarde; onzin → default. */
 export function parseMaxPerTick(value) {
   const v = (value && typeof value === 'object') ? value : {};
   const lees = (k) => {
     const n = Number(v[k]);
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_MAX_PER_TICK[k];
   };
-  return { whatsapp: lees('whatsapp'), email: lees('email') };
+  const sec = Number(v.wa_pauze_sec);
+  const wa_pauze_ms = Number.isFinite(sec) && sec >= 1 && sec <= 60 ? Math.round(sec * 1000) : DEFAULT_WA_PAUZE_MS;
+  return { whatsapp: lees('whatsapp'), email: lees('email'), wa_pauze_ms };
+}
+
+const echteSlaap = (ms) => new Promise((ok) => setTimeout(ok, Math.max(0, Number(ms) || 0)));
+
+/**
+ * Rem voor WhatsApp-sends vanaf één afzendernummer binnen één cron-aanroep.
+ *   rem.wachttijd()      ms tot de volgende send mag (0 = meteen)
+ *   rem.verstuur(fn)     wacht de pauze af, roept fn() (geeft een stepResult),
+ *                        en bij een rate-limit: pauze ×2 (max 60 s), 30 s
+ *                        wachten, één keer opnieuw. Blijft het een
+ *                        rate-limit, dan krijgt het resultaat `afgeremd: true`:
+ *                        dat is AFREMMEN, geen fout van de klant — de caller
+ *                        telt het niet als mislukte poging.
+ */
+export function maakWaRem({
+  pauzeMs = DEFAULT_WA_PAUZE_MS, wachtNa429Ms = WA_WACHT_NA_429_MS,
+  slaap = echteSlaap, klok = () => Date.now(),
+} = {}) {
+  let laatste = null;
+  let pauze = Math.max(0, Number(pauzeMs) || 0);
+  let aantal429 = 0;
+  let opnieuwGelukt = 0;
+  const wachttijd = () => (laatste == null ? 0 : Math.max(0, laatste + pauze - klok()));
+  const poging = async (fn) => {
+    const w = wachttijd();
+    if (w > 0) await slaap(w);
+    try { return await fn(); } finally { laatste = klok(); }
+  };
+  return {
+    wachttijd,
+    stand: () => ({ pauze_ms: pauze, rate_limits: aantal429, opnieuw_gelukt: opnieuwGelukt }),
+    async verstuur(fn) {
+      const eerste = await poging(fn);
+      if (!isRateLimitFout(eerste)) return eerste;
+      aantal429++;
+      pauze = Math.min(MAX_WA_PAUZE_MS, Math.max(pauze * 2, 1000));
+      await slaap(wachtNa429Ms);
+      const tweede = await poging(fn);
+      if (!isRateLimitFout(tweede)) {
+        opnieuwGelukt++;
+        if (tweede && tweede.log_payload) tweede.log_payload = { ...tweede.log_payload, opnieuw_na_429: true };
+        return tweede;
+      }
+      aantal429++;
+      return { ...tweede, afgeremd: true };
+    },
+  };
 }
 
 export async function readMaxSendsPerTickSetting(db) {
@@ -48,7 +109,8 @@ export function isRateLimitFout(stepResult) {
   const p = (stepResult && stepResult.log_payload) || {};
   if (Number(p.http_status) === 429) return true;
   const code = Number(p.meta_code);
-  return Number.isFinite(code) && RATE_LIMIT_CODES.has(code);
+  if (Number.isFinite(code) && RATE_LIMIT_CODES.has(code)) return true;
+  return /too many requests/i.test(String(p.error || p.meta_message || ''));
 }
 
 function kanaal(stepType) {

@@ -102,6 +102,7 @@ function basisData() {
 }
 
 const verzonden = [];
+const nepAntwoorden = [];
 mock.module(url('api/supabase.js'), { namedExports: { supabaseAdmin: null, checkCronAuth: () => ({ ok: true }) } });
 mock.module(url('api/_lib/lms-stilte.js'), {
   namedExports: {
@@ -115,6 +116,7 @@ mock.module(url('api/_lib/iris/joost-pauze.js'), {
 mock.module(url('api/_lib/dunning-step-executors.js'), {
   namedExports: {
     executeWhatsappStep: async (args) => {
+      if (nepAntwoorden.length) return nepAntwoorden.shift();
       verzonden.push({ klant: args.customer.id, factuur: args.openInvoices[0].id, template: args.step.config.template_id });
       return { status: 'ok', log_event: 'whatsapp_sent', log_payload: { meta_wamid: 'wamid.' + verzonden.length, message_id: null, conversation_id: 'conv' } };
     },
@@ -221,4 +223,30 @@ test('wachtrij staat in het spoor (zelfde factuurdatum → op factuurnummer) en 
   const morgen = await runDuwtje({ db: maakDb(d2), nu: new Date('2026-12-11T09:00:00Z'), forceerDryRun: true });
   assert.equal(morgen.kandidaten.length, 0);
   assert.equal(verzonden.length, 0);
+});
+
+test('429 van het klantnummer: herkansing, en blijft het 429 dan telt de poging niet mee', async () => {
+  verzonden.length = 0;
+  const d = basisData();
+  d.invoices = [factuur('1', 'A'), factuur('2', 'B', { invoice_number: 'F-zz' })];
+  d.dunning_workflow_runs = [];
+  const db = maakDb(d);
+  const slaap = async () => {};
+  const r429 = { status: 'failed', log_event: 'whatsapp_send_failed', log_payload: { http_status: 429, error: 'Too many requests for one number' } };
+  nepAntwoorden.push({ ...r429 }, { ...r429 });
+  const r = await runDuwtje({ db, nu: NU, slaap });
+  assert.equal(r.uitgesteld.length, 1);
+  assert.equal(r.mislukt.length, 0);
+  assert.equal(verzonden.length, 0, 'na een blijvende 429 stopt de ronde');
+  const rij = db.tabellen.dunning_duwtjes.find((x) => x.invoice_id === '1');
+  assert.equal(rij.status, 'mislukt');
+  assert.equal(rij.pogingen, 0, '429 telt niet als poging');
+
+  // Volgende ronde: 429 → herkansing lukt → verstuurd; daarna de tweede.
+  nepAntwoorden.push({ ...r429 });
+  const r2 = await runDuwtje({ db, nu: NU, slaap });
+  assert.deepEqual(r2.verstuurd.map((v) => v.invoice_id).sort(), ['1', '2']);
+  assert.equal(db.tabellen.dunning_duwtjes.find((x) => x.invoice_id === '1').status, 'verstuurd');
+  const spoor = db.tabellen.dunning_log.filter((l) => l.event_type === 'duwtje_ronde').pop();
+  assert.equal(spoor.payload.wa_rem.opnieuw_gelukt, 1);
 });

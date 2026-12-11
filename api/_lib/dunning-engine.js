@@ -31,6 +31,8 @@ import {
   isRateLimitFout,
   restVanRonde,
   isAlVerstuurd,
+  maakWaRem,
+  WA_WACHT_NA_429_MS,
 } from './dunning-tick-spreiding.js';
 import { laadIncassoUitsluiting, filterIncassoTermijnfacturen } from './incasso-termijnfacturen.js';
 import { resetJoostCountersForCustomer } from './dunning-arrangement-hooks.js';
@@ -1385,6 +1387,12 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
   const tickSends  = { whatsapp: 0, email: 0 };
   let waGeremd     = false;
   let tickUitgesteld = 0;
+  // Pauze tussen twee WhatsApps van het klantnummer + één herkansing na een
+  // 429 (zie maakWaRem). Een 429 die blijft = afremmen: GEEN mislukte poging.
+  const waRem = maakWaRem({ pauzeMs: maxPerTick.wa_pauze_ms });
+  let waAfgeremd = 0;
+  // Past een WhatsApp (pauze + eventuele herkansing) nog in het tijdsbudget?
+  const waPastInBudget = () => elapsed(startedAt) + waRem.wachttijd() + WA_WACHT_NA_429_MS + 10_000 <= abortMs;
 
   for (const run of runs || []) {
     if (elapsed(startedAt) > abortMs) break;
@@ -1787,7 +1795,7 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
         // regels geven); de engine-samenvatting telt het.
         if (isSendStep(currentStep.step_type)) {
           const chan = channelOfStepType(currentStep.step_type);
-          if ((chan === 'whatsapp' && waGeremd)
+          if ((chan === 'whatsapp' && (waGeremd || !waPastInBudget()))
               || (chan && Number.isFinite(maxPerTick[chan]) && tickSends[chan] >= maxPerTick[chan])) {
             tickUitgesteld++;
             break;
@@ -1822,7 +1830,7 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
             stepResult = await executeEmailStep(execArgs);
             break;
           case 'whatsapp':
-            stepResult = await executeWhatsappStep(execArgs);
+            stepResult = await waRem.verstuur(() => executeWhatsappStep(execArgs));
             break;
           case 'wait':
             stepResult = await executeWaitStep(execArgs);
@@ -1850,13 +1858,27 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
         // filteren nog op event_type='whatsapp_send_failed'), en daarnaast
         // hieronder een 2e log-regel 'step_failed_retry' / 'step_failed_final'
         // met attempt-count + reden voor het nieuwe retry-pad.
+        // 429 die ook na de herkansing blijft = AFREMMEN, geen fout van de
+        // klant: eigen event, run ongemoeid (geen poging geteld, pointer en
+        // next_action_at blijven), en ook de e-mail van deze ronde wacht —
+        // die volgt zodra de WhatsApp het volgende uur wel door is.
+        const afgeremd = currentStep.step_type === 'whatsapp' && stepResult?.status === 'failed'
+          && (stepResult.afgeremd === true || isRateLimitFout(stepResult));
         await supabaseAdmin.from('dunning_log').insert({
           run_id: run.id,
           step_id: currentStep.id,
-          event_type: stepResult.log_event,
-          payload: stepResult.log_payload || {},
+          event_type: afgeremd ? 'whatsapp_rate_limited' : stepResult.log_event,
+          payload: afgeremd
+            ? { ...(stepResult.log_payload || {}), oorspronkelijk_event: stepResult.log_event, telt_niet_als_poging: true }
+            : (stepResult.log_payload || {}),
         });
         stepsExecuted++;
+        if (afgeremd) {
+          waGeremd = true;
+          waAfgeremd++;
+          tickUitgesteld++;
+          break;   // volgende tick opnieuw, zonder retry-teller
+        }
         runAdvanced = true;
 
         // ── Retry + escalatie op stepResult.status === 'failed' ──
@@ -1888,9 +1910,6 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
               reason: decision.log_payload.reason,
             });
           }
-          if (currentStep.step_type === 'whatsapp' && isRateLimitFout(stepResult)) {
-            waGeremd = true;   // Meta zegt "rustiger": deze tick geen WhatsApp meer
-          }
 
           // ── De rest van dezelfde ronde (e-mail) gaat WEL ──────────────
           // Pointer blijft op de gefaalde WhatsApp (retry/escalatie zoals
@@ -1908,13 +1927,22 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
               if (Number.isFinite(maxPerTick[vChan]) && tickSends[vChan] >= maxPerTick[vChan]) { tickUitgesteld++; break; }
               if (await isAlVerstuurd(supabaseAdmin, run.id, volg)) continue;
               const vArgs = { supabaseAdmin, run, step: volg, customer, openInvoices };
-              const vRes = vChan === 'email' ? await executeEmailStep(vArgs) : await executeWhatsappStep(vArgs);
+              if (vChan === 'whatsapp' && (waGeremd || !waPastInBudget())) { tickUitgesteld++; break; }
+              const vRes = vChan === 'email'
+                ? await executeEmailStep(vArgs)
+                : await waRem.verstuur(() => executeWhatsappStep(vArgs));
+              const vAfgeremd = vChan === 'whatsapp' && vRes?.status === 'failed'
+                && (vRes.afgeremd === true || isRateLimitFout(vRes));
               await supabaseAdmin.from('dunning_log').insert({
                 run_id: run.id,
                 step_id: volg.id,
-                event_type: vRes.log_event,
-                payload: { ...(vRes.log_payload || {}), na_mislukte_stap: currentStep.id },
+                event_type: vAfgeremd ? 'whatsapp_rate_limited' : vRes.log_event,
+                payload: {
+                  ...(vRes.log_payload || {}), na_mislukte_stap: currentStep.id,
+                  ...(vAfgeremd ? { oorspronkelijk_event: vRes.log_event, telt_niet_als_poging: true } : {}),
+                },
               });
+              if (vAfgeremd) { waGeremd = true; waAfgeremd++; tickUitgesteld++; break; }
               if (isAanmaningSendSuccess(vRes)) {
                 tickSends[vChan] += 1;
                 const cur = sendsToday.get(run.customer_id) || { whatsapp: 0, email: 0 };
@@ -2177,10 +2205,21 @@ async function advanceActiveRuns(startedAt, abortMs, errors, scope = 'production
     }
   }
 
-  if (tickUitgesteld > 0 || waGeremd) {
-    console.log('[dunning-engine] spreiding:', JSON.stringify({
-      verstuurd_deze_tick: tickSends, plafond: maxPerTick, uitgesteld: tickUitgesteld, wa_geremd_na_429: waGeremd,
-    }));
+  const remStand = waRem.stand();
+  if (tickUitgesteld > 0 || waGeremd || remStand.rate_limits > 0) {
+    const spreiding = {
+      verstuurd_deze_tick: tickSends, plafond: maxPerTick, uitgesteld: tickUitgesteld,
+      wa_geremd_na_429: waGeremd, wa_afgeremd: waAfgeremd, wa_rem: remStand,
+    };
+    console.log('[dunning-engine] spreiding:', JSON.stringify(spreiding));
+    // Spoor om de echte limiet van het klantnummer te meten (1 regel per tick).
+    try {
+      await supabaseAdmin.from('dunning_log').insert({
+        run_id: null, step_id: null, event_type: 'engine_spreiding', payload: spreiding,
+      });
+    } catch (e) {
+      console.warn('[dunning-engine] spreiding-log fail-soft:', e?.message || e);
+    }
   }
 
   return advanced;

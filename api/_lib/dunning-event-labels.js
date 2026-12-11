@@ -50,6 +50,8 @@ const KNOWN = Object.freeze({
   whatsapp_failed_meta_lookup:          { title: 'WhatsApp niet verstuurd: Meta-template niet leesbaar' },
   send_skipped_already_sent:            { title: 'Stap al eerder verstuurd — overgeslagen' },
   duwtje_sent:                          { title: 'Vriendelijk duwtje verstuurd (factuur nog niet vervallen)' },
+  whatsapp_rate_limited:                { title: 'WhatsApp uitgesteld — klantnummer even te druk (429), volgend uur opnieuw' },
+  engine_spreiding:                     { title: 'Motor: spreiding en WhatsApp-rem van deze ronde' },
 
   // ── Task ────────────────────────────────────────────────────────────────
   task_created:              { title: 'Taak aangemaakt (workflow)' },

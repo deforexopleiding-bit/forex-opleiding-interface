@@ -95,9 +95,10 @@ test('telUniekePlaceholders telt named en positioneel', () => {
 });
 
 test('tick-plafond: defaults en onzinwaarden', () => {
-  assert.deepEqual(parseMaxPerTick(null), { ...DEFAULT_MAX_PER_TICK });
-  assert.deepEqual(parseMaxPerTick({ whatsapp: 5, email: 'x' }), { whatsapp: 5, email: DEFAULT_MAX_PER_TICK.email });
-  assert.deepEqual(parseMaxPerTick({ whatsapp: -1, email: 0 }), { whatsapp: DEFAULT_MAX_PER_TICK.whatsapp, email: 0 });
+  const p = (v) => { const { whatsapp, email } = parseMaxPerTick(v); return { whatsapp, email }; };
+  assert.deepEqual(p(null), { ...DEFAULT_MAX_PER_TICK });
+  assert.deepEqual(p({ whatsapp: 5, email: 'x' }), { whatsapp: 5, email: DEFAULT_MAX_PER_TICK.email });
+  assert.deepEqual(p({ whatsapp: -1, email: 0 }), { whatsapp: DEFAULT_MAX_PER_TICK.whatsapp, email: 0 });
 });
 
 test('429-herkenning', () => {
