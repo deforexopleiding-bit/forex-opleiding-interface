@@ -4588,8 +4588,8 @@
   // Funnels-tab (2026-10-21) in drie subtabs:
   //   Funnels koppelen     — vaste instaplinks (/go/<slug>) + varianten/gewichten (funnel-splits-v2.js)
   //   Funnelstatistieken   — split-test-vergelijking + het funnel-dashboard + leads per bron
-  //   Boek-flow (A/B/C)    — de bestaande A/B/C-schakelaar (funnel-dashboard-v2.js renderFlow)
-  const _LS_FUNNEL_SUBS = [['koppelen', 'Funnels koppelen'], ['statistieken', 'Funnelstatistieken'], ['boekflow', 'Boek-flow (A/B/C)']];
+  //   Boek-flow (A/B/C/E/F) — de bestaande schakelaar (funnel-dashboard-v2.js renderFlow)
+  const _LS_FUNNEL_SUBS = [['koppelen', 'Funnels koppelen'], ['statistieken', 'Funnelstatistieken'], ['boekflow', 'Boek-flow (A/B/C/E/F)']];
   window._lsFunnelSub = function (sub) {
     if (!_LS_FUNNEL_SUBS.some(([k]) => k === sub)) return;
     _live.funnels.sub = sub;
