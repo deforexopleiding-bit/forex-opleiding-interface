@@ -1,0 +1,4 @@
+{
+  "_bron": "information_schema.columns in het LMS (absicpdidnoblirngiia), gemeten 16 dec 2026 na hlms_admin_regeling.sql — de regeling van het bord (api/_lib/regeling-lms.js).",
+  "hlms_admin_regeling": "id,dossier_id,student_id,crm_onboarding_id,naam,afspraken,start_datum,oude_start,notitie,stand,laatste_beloofd,gemaakt_op,gemaakt_door,afgesloten_op,afgesloten_tekst"
+}

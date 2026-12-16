@@ -732,6 +732,15 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   voorwaardelijk op de gelezen sent_at (409 GEWIJZIGD), vorige stand in dunning_log `brief_terug_niet_verstuurd`;
   de spiegel zet het LMS terug op Te versturen. Een gemailde brief blijft gemaild (enkel de stand). Geen TL/mail/post.
   LIJST SNEL (16 dec 2026): dunning-briefs-list-all maakt de PDF-links in één batch (`api/_lib/brief-pdf-links.js`).
+- Regeling van het bord (24 nov 2026, Maxim) — "Regeling afgesproken" op het LMS-administratiebord = afgewerkt.
+  Het LMS-venster vraagt per open factuur (uit `api/lms-regeling.js`, machine-route x-dfo-secret, alleen lezen)
+  betalen-tegen-datum / gekrediteerd / verschoven + optioneel een herstart + notitie; de LMS-functie
+  `hlms_admin_regeling_afspreken` sluit het betaaldossier (uitkomst regeling) en met een herstart ook de open
+  opstartkaart (via Klaar voor opstart). Het CRM is de bron voor "betaald": `api/cron/regeling-lms-controle.js`
+  (06:25 UTC, ?dry=1; regels `api/_lib/regeling-controle.js` puur, IO `api/_lib/regeling-lms.js`) zet een
+  gebroken regeling (beloofde dag voorbij en open, of een nieuwe factuur vervallen) terug op het bord via
+  `hlms_admin_regeling_controle` (service role). Klant van een student = `api/_lib/lms-klant-zoek.js` (gedeeld
+  met de brieven). Geen mail/WA/TL. Migratie dfo-lms-prototype supabase/hlms_admin_regeling.sql (gedraaid 16 dec).
 - REKENREGEL MENTORCOMMISSIE (9 nov 2026, Maxim) — één berekening voor rapport, grootboek, mentorzicht en
   controlescherm: `api/_lib/commissie-rekenregel.js` (puur). Elke betaalde factuur van de sale (per betaling met datum:
   payments, anders paid_date) = commissie × betaald / basis, nooit meer dan commissie − max(bevroren rapporten, oud

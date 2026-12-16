@@ -51,6 +51,7 @@ const DUMP = {
   ...Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(HIER, 'vast/hlms-kolommen-20261102-verwijderd.json'), 'utf8'))).filter(([t]) => !t.startsWith('_'))),
   // De brieven van het bord: het betalingsdossier (brieven-lms.js, lms-brieven.js, 19 nov).
   ...Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(HIER, 'vast/hlms-kolommen-20261119-admin-dossier.json'), 'utf8'))).filter(([t]) => !t.startsWith('_'))),
+  ...Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(HIER, 'vast/hlms-kolommen-20261216-admin-regeling.json'), 'utf8'))).filter(([t]) => !t.startsWith('_'))),
 };
 
 // VERWACHT, NIET GEMETEN — tabellen die nog niet in de meting staan (nieuw uit
