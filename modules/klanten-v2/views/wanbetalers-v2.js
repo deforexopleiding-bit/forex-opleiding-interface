@@ -487,7 +487,9 @@
     st.loading = true; st.error = null;
     const seq = ++st._seq;
     if (window.DFO?.render) window.DFO.render();
-    const j = await tryFetch('briefs', '/api/dunning-briefs-list-all?limit=500');
+    //  Vangnet (16 dec 2026): de lijst is nu snel (één batch voor de PDF-links),
+    //  maar een trage koude start mag Maxim de brieven niet meer afnemen.
+    const j = await tryFetch('briefs', '/api/dunning-briefs-list-all?limit=500', 20000);
     if (seq !== st._seq) return;
     st.loading = false; st.fetched = true;
     if (!j || j.error) st.error = (j && j.error) || 'Kon brieven niet laden';

@@ -35,6 +35,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { customerDisplayName } from './_lib/customer-name.js';
+import { tekenPdfLinks } from './_lib/brief-pdf-links.js';
 
 const BUCKET = 'dunning-briefs';
 const SIGNED_URL_TTL_SECONDS = 3600;
@@ -85,29 +86,24 @@ export default async function handler(req, res) {
 
     const allRows = rows || [];
 
-    // 2) Klant-namen join (1 query voor alle unieke customer_ids).
+    // 2+3) Klant- en aanmakers-namen: twee lookups tegelijk (16 dec 2026).
     const custIds = Array.from(new Set(allRows.map((r) => r.customer_id).filter(Boolean)));
-    let custById = new Map();
-    if (custIds.length > 0) {
-      const { data: custs } = await supabaseAdmin
-        .from('customers')
-        .select('id, first_name, last_name, company_name, is_company, email')
-        .in('id', custIds);
-      for (const c of (custs || [])) custById.set(c.id, c);
-    }
-
-    // 3) Aanmakers-namen join (fail-soft).
     const userIds = Array.from(new Set(allRows.map((r) => r.generated_by_user_id).filter(Boolean)));
-    let userById = new Map();
-    if (userIds.length > 0) {
-      try {
-        const { data: profs } = await supabaseAdmin
-          .from('profiles')
-          .select('id, full_name, email')
-          .in('id', userIds);
-        for (const p of (profs || [])) userById.set(p.id, p);
-      } catch (_) { /* fail-soft, name blijft null */ }
-    }
+    const custById = new Map();
+    const userById = new Map();
+    await Promise.all([
+      custIds.length > 0
+        ? supabaseAdmin.from('customers')
+            .select('id, first_name, last_name, company_name, is_company, email')
+            .in('id', custIds)
+            .then(({ data }) => { for (const c of (data || [])) custById.set(c.id, c); })
+        : null,
+      userIds.length > 0
+        ? Promise.resolve(supabaseAdmin.from('profiles').select('id, full_name, email').in('id', userIds))
+            .then(({ data }) => { for (const p of (data || [])) userById.set(p.id, p); })
+            .catch(() => { /* fail-soft, name blijft null */ })
+        : null,
+    ]);
 
     // 4) Counts platform-breed (vóór search-filter — bij status-pill toont
     // gebruiker altijd het totaal per status).
@@ -126,20 +122,19 @@ export default async function handler(req, res) {
       });
     }
 
-    // 6) Signed URLs per rij (na filter — geen wasted work voor rows die uitvallen).
+    // 6) Signed URLs: ÉÉN batch-aanroep i.p.v. één per rij (16 dec 2026: 106
+    // brieven na elkaar liepen in de client-timeout van 8 s). Fail-soft.
     const capped = filtered.slice(0, limit);
+    const linkVan = await tekenPdfLinks(
+      supabaseAdmin.storage.from(BUCKET),
+      capped.map((r) => r.pdf_path),
+      SIGNED_URL_TTL_SECONDS,
+    );
     const items = [];
     for (const r of capped) {
       const c = custById.get(r.customer_id);
       const customerName = c ? customerDisplayName(c, '(onbekend)') : '(onbekend)';
-
-      let downloadUrl = null;
-      try {
-        const { data: signed } = await supabaseAdmin.storage
-          .from(BUCKET)
-          .createSignedUrl(r.pdf_path, SIGNED_URL_TTL_SECONDS);
-        if (signed?.signedUrl) downloadUrl = signed.signedUrl;
-      } catch (_) { /* fail-soft */ }
+      const downloadUrl = (r.pdf_path && linkVan.get(r.pdf_path)) || null;
 
       const u = r.generated_by_user_id ? userById.get(r.generated_by_user_id) : null;
       items.push({
