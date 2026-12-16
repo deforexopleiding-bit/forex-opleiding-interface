@@ -23,6 +23,7 @@ import { supabaseAdmin } from './supabase.js';
 import { getDfoLmsClient } from './_lib/dfo-lms-db.js';
 import { generatePreBriefForCustomer } from './_lib/incasso-pre-brief-core.js';
 import { briefTypeVoorNr, crmBrievenUrl, BUCKET } from './_lib/brieven-lms.js';
+import { zoekKlant } from './_lib/lms-klant-zoek.js';
 
 export const ROLLEN = ['admin', 'administratie', 'hoofdmentor'];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -49,24 +50,6 @@ export function magBriefMaken(dossier, nr) {
     return b1.verstuurd_op ? null : 'Verstuur eerst brief 1.';
   }
   return 'Onbekende brief.';
-}
-
-async function zoekKlant(crm, invoer) {
-  if (invoer.crm_onboarding_id && UUID_RE.test(String(invoer.crm_onboarding_id))) {
-    const { data } = await crm.from('onboardings').select('customer_id').eq('id', invoer.crm_onboarding_id).maybeSingle();
-    if (data?.customer_id) return data.customer_id;
-  }
-  if (invoer.lms_student_id && UUID_RE.test(String(invoer.lms_student_id))) {
-    const { data } = await crm.from('onboardings').select('customer_id').eq('dfo_lms_student_id', invoer.lms_student_id).not('customer_id', 'is', null).limit(2);
-    const ids = [...new Set((data || []).map((r) => r.customer_id))];
-    if (ids.length === 1) return ids[0];
-  }
-  const mail = String(invoer.email || '').trim().toLowerCase();
-  if (mail) {
-    const { data } = await crm.from('customers').select('id').ilike('email', mail).limit(2);
-    if ((data || []).length === 1) return data[0].id;
-  }
-  return null;
 }
 
 export function maakHandler(deps = {}) {
