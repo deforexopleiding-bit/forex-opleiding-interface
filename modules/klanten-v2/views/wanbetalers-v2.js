@@ -691,6 +691,33 @@
     if (window.DFO?.render) window.DFO.render();
   };
 
+  // ── Brieven: terug op niet verstuurd (16 dec 2026, Maxim) ─────────
+  //  Een verkeerde klik op Post of Markeer verstuurd terugzetten. De vorige stand
+  //  gaat in het logboek; het bord in het LMS staat weer op Te versturen.
+  window.__wbxBriefTerug = async (brief_id) => {
+    if (!_rbac.canBrief) { _toast('Geen rechten (finance.incasso.manage).', 'error'); return; }
+    if (!brief_id || _ui.briefBusy[brief_id]) return;
+    const brief = asArr(_live.briefs.items).find((b) => String(b.id) === String(brief_id));
+    if (!brief || !brief.sent_at) return;
+    const name = brief.customer_name || 'Onbekend';
+    const viaMail = brief.sent_via === 'email';
+    const ok = await _askConfirm(
+      'Terug op niet verstuurd?',
+      `De brief van <strong>${esc(name)}</strong> staat op verstuurd${brief.sent_via ? ' (' + esc(brief.sent_via) + ')' : ''} op ${esc(_fmtDate(brief.sent_at))}. Je zet hem terug op <strong>niet verstuurd</strong>; de vorige stand blijft in het logboek en het bord in het LMS toont hem weer als Te versturen.`
+        + (viaMail ? '<br><br><strong>Let op:</strong> deze brief werd gemaild. Die mail is weg en blijft weg; dit verandert enkel de stand.' : '')
+        + '<br><br>Er gaat niets naar de klant.',
+      { okLabel: 'Ja, terugzetten' }
+    );
+    if (!ok) return;
+    _ui.briefBusy[brief_id] = true; if (window.DFO?.render) window.DFO.render();
+    const r = await apiPost('/api/dunning-brief-terug', { brief_id });
+    _ui.briefBusy[brief_id] = false;
+    if (!r.ok) { _toast('Kon niet terugzetten: ' + (r.error || 'onbekend'), 'error'); if (window.DFO?.render) window.DFO.render(); return; }
+    brief.sent_at = null; brief.sent_via = null;
+    _toast('Terug op niet verstuurd.' + (r.json && r.json.lms && r.json.lms.status === 'mislukt' ? ' Het LMS volgt binnen het uur.' : ''), 'success');
+    if (window.DFO?.render) window.DFO.render();
+  };
+
   // ── Brieven: verwijderen (brief-row + PDF-storage) ─────────────────
   window.__wbxBriefDelete = async (brief_id) => {
     if (!_rbac.canBrief) { _toast('Geen rechten (finance.incasso.manage).', 'error'); return; }
@@ -3065,7 +3092,7 @@
         ? '<span style="font-size:11px;color:var(--text-3)">—</span>'
         : `<button class="btn btn-ghost btn-sm" style="font-size:11px;color:var(--brand,#0A7490);opacity:${busy ? '.55' : '1'};cursor:${busy ? 'not-allowed' : 'pointer'}" ${busy ? 'disabled' : ''} onclick="__wbxBriefEmail('${esc(bid)}')" title="Mail de bewaarde PDF naar de klant (echt bericht)">${busy ? 'Bezig…' : '📧 Mail'}</button>`;
       const markBtn = cat === 'sent'
-        ? '<span style="font-size:11px;color:var(--text-3)">—</span>'
+        ? `<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:${busy ? '.55' : '1'};cursor:${busy ? 'not-allowed' : 'pointer'}" ${busy ? 'disabled' : ''} onclick="__wbxBriefTerug('${esc(bid)}')" title="Verkeerd gemarkeerd? Zet terug op niet verstuurd (logboek blijft)">↩ Terug</button>`
         : `<button class="btn btn-ghost btn-sm" style="font-size:11px;opacity:${busy ? '.55' : '1'};cursor:${busy ? 'not-allowed' : 'pointer'}" ${busy ? 'disabled' : ''} onclick="__wbxBriefMarkPost('${esc(bid)}')" title="Handmatig per post verstuurd">✉ Post</button>`;
       const delBtn = `<button class="btn btn-ghost btn-sm" style="font-size:11px;color:var(--rose);opacity:${busy ? '.55' : '1'};cursor:${busy ? 'not-allowed' : 'pointer'}" ${busy ? 'disabled' : ''} onclick="__wbxBriefDelete('${esc(bid)}')" title="Brief + PDF permanent verwijderen">🗑</button>`;
       const tpl = b.template_code || '—';
