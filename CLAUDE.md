@@ -727,6 +727,11 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   actor, rollen admin/administratie/hoofdmentor; validate-first via `magBriefMaken`; GET ?pdf= = signed URL 5 min). Het
   LMS-vinkje Verstuurd weigert een CRM-brief. "Open in CRM Brieven" = ?v2preview=wanbetalers&v2tab=Brieven&brzoek=<naam>.
   Oudere pre-brieven (aug/sep) worden NOOIT omgezet. Geen mail/WA/post naar de student vanuit deze stappen.
+  TERUG OP NIET VERSTUURD (16 dec 2026): knop "↩ Terug" bij een verstuurde brief in Wanbetalers › Brieven →
+  `api/dunning-brief-terug.js` (finance.incasso.manage, bevestiging): sent_at/sent_via/sent_by_user_id leeg,
+  voorwaardelijk op de gelezen sent_at (409 GEWIJZIGD), vorige stand in dunning_log `brief_terug_niet_verstuurd`;
+  de spiegel zet het LMS terug op Te versturen. Een gemailde brief blijft gemaild (enkel de stand). Geen TL/mail/post.
+  LIJST SNEL (16 dec 2026): dunning-briefs-list-all maakt de PDF-links in één batch (`api/_lib/brief-pdf-links.js`).
 - REKENREGEL MENTORCOMMISSIE (9 nov 2026, Maxim) — één berekening voor rapport, grootboek, mentorzicht en
   controlescherm: `api/_lib/commissie-rekenregel.js` (puur). Elke betaalde factuur van de sale (per betaling met datum:
   payments, anders paid_date) = commissie × betaald / basis, nooit meer dan commissie − max(bevroren rapporten, oud
