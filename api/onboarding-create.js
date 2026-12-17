@@ -69,6 +69,8 @@ function normalizeStartDate(raw) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+const uitkomst = (status, json) => ({ status, json });
+
 function customerDisplayName(c) {
   if (!c) return null;
   if (c.is_company && c.company_name) return c.company_name;
@@ -93,8 +95,22 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Geen rechten (onboarding.create)' });
   }
 
-  const body = (req.body && typeof req.body === 'object') ? req.body : null;
-  if (!body) return res.status(400).json({ error: 'Body ontbreekt' });
+  const uit = await maakOnboarding({ body: req.body, userId: user.id });
+  return res.status(uit.status).json(uit.json);
+}
+
+// DE AANMELDING ZELF — gedeeld door deze knop en de geplande aanmelding
+// (api/_lib/onboarding-gepland.js, cron api/cron/onboarding-gepland.js,
+// 17 dec 2026). Eén flow: studentrij in het LMS, LMS-uitnodiging, WhatsApp-
+// invite, automation on_onboarding_created (de welkomstmail), spiegel.
+// `startGrensOverslaan` enkel voor een geplande aanmelding: die grens (start ≥
+// vandaag + 3) is gecontroleerd op het moment van plannen; op de dag zelf zou
+// hij een start op die dag weigeren.
+// Geeft { status, json } terug; de aanroeper zet dat op de respons.
+export async function maakOnboarding({ body: rawBody, userId, startGrensOverslaan = false, wachtOpAutomations = false }) {
+  const user = { id: userId };
+  const body = (rawBody && typeof rawBody === 'object') ? rawBody : null;
+  if (!body) return uitkomst(400, { error: 'Body ontbreekt' });
 
   const customerId = typeof body.customer_id === 'string' ? body.customer_id.trim() : '';
   const trajectId  = typeof body.traject_id  === 'string' ? body.traject_id.trim()  : '';
@@ -105,17 +121,17 @@ export default async function handler(req, res) {
   // Afwezig of niet-true → false (standaard UIT). Bepaalt of onboarding-
   // provision.js een trial-site-grant zet (NIET het dfo-lms).
   const lmsProvision = body.lms_provision === true;
-  if (!UUID_RE.test(customerId)) return res.status(400).json({ error: 'customer_id (uuid) vereist' });
-  if (!UUID_RE.test(trajectId))  return res.status(400).json({ error: 'traject_id (uuid) vereist' });
+  if (!UUID_RE.test(customerId)) return uitkomst(400, { error: 'customer_id (uuid) vereist' });
+  if (!UUID_RE.test(trajectId))  return uitkomst(400, { error: 'traject_id (uuid) vereist' });
   // De offerte waar deze aanmelding uit komt (optioneel). Ongeldig → genegeerd.
   const dealId = (typeof body.deal_id === 'string' && UUID_RE.test(body.deal_id.trim())) ? body.deal_id.trim() : null;
 
   // Ondergrens: startdatum moet >= vandaag + 3 kalenderdagen (NL-tijd) liggen.
   // Niet stil clampen: de user moet zien dat 'ie te vroeg koos zodat 'ie
   // bewust een andere datum kiest.
-  const startTooEarly = assertStartDateNotTooEarly(startDate);
+  const startTooEarly = startGrensOverslaan ? null : assertStartDateNotTooEarly(startDate);
   if (startTooEarly) {
-    return res.status(400).json({
+    return uitkomst(400, {
       error: startTooEarly.message,
       code:  startTooEarly.code,
       min:   startTooEarly.min,
@@ -131,7 +147,7 @@ export default async function handler(req, res) {
       .eq('id', customerId)
       .maybeSingle();
     if (custErr) throw new Error('customer lookup: ' + custErr.message);
-    if (!cust)  return res.status(404).json({ error: 'Klant niet gevonden' });
+    if (!cust)  return uitkomst(404, { error: 'Klant niet gevonden' });
 
     // 2) Traject bestaat (en is_active)?
     const { data: traj, error: trajErr } = await supabaseAdmin
@@ -140,8 +156,8 @@ export default async function handler(req, res) {
       .eq('id', trajectId)
       .maybeSingle();
     if (trajErr) throw new Error('traject lookup: ' + trajErr.message);
-    if (!traj)  return res.status(404).json({ error: 'Traject niet gevonden' });
-    if (!traj.is_active) return res.status(400).json({ error: 'Traject is niet actief' });
+    if (!traj)  return uitkomst(404, { error: 'Traject niet gevonden' });
+    if (!traj.is_active) return uitkomst(400, { error: 'Traject is niet actief' });
 
     // 3) Guard: bestaande, niet-gearchiveerde onboarding voor deze klant?
     const { data: existing, error: existErr } = await supabaseAdmin
@@ -156,7 +172,7 @@ export default async function handler(req, res) {
       await vulHandmatigAan(supabaseAdmin, existing);
       await vulIncassoAan(supabaseAdmin, existing);
       const loopt = onboardingLoopt(existing);
-      return res.status(409).json({
+      return uitkomst(409, {
         error       : loopt
           ? 'Er loopt al een onboarding voor deze klant. Komt deze aanmelding uit een nieuwe offerte, kies dan "Deze offerte vervangt de lopende onboarding".'
           : 'Er bestaat al een actieve onboarding voor deze klant',
@@ -292,7 +308,9 @@ export default async function handler(req, res) {
     // 'on_onboarding_created'. NIET awaited zodat een automation-fout
     // de aanmelding nooit kan vertragen. Cron-poll vangt eventuele
     // missers binnen 1 minuut alsnog op via enrollDueOnboardings().
-    Promise.resolve(
+    // Een geplande aanmelding (cron) WACHT er wel op: na de respons kan Vercel
+    // de functie bevriezen, en de welkomstmail is daar net het punt.
+    const inschrijving = Promise.resolve(
       enrollOnboardingAutomations({
         onboardingId: inserted.id,
         triggerType:  'on_onboarding_created',
@@ -300,6 +318,7 @@ export default async function handler(req, res) {
     ).catch((e) => {
       console.error('[onboarding-create] automation enroll fail:', e?.message || e);
     });
+    if (wachtOpAutomations) await inschrijving;
 
     // Is er in deze aanmelding meteen geprovisioneerd, dan bestaat
     // dfo_lms_student_id nu al en hoort de student direct in het oppak-blok.
@@ -307,7 +326,7 @@ export default async function handler(req, res) {
     // en komt hij vanzelf zodra de provisioning alsnog draait.
     await spiegelNaActie(inserted.id, 'onboarding-create');
 
-    return res.status(200).json({
+    return uitkomst(200, {
       ok         : true,
       onboarding : inserted,
       // `link` blijft het relatieve pad van de klassieke wizard (de schermen
@@ -323,6 +342,6 @@ export default async function handler(req, res) {
     });
   } catch (e) {
     console.error('[onboarding-create]', e?.message || e);
-    return res.status(500).json({ error: e?.message || 'Interne fout' });
+    return uitkomst(500, { error: e?.message || 'Interne fout' });
   }
 }

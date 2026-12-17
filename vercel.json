@@ -89,6 +89,8 @@
       "memory": 1024,
       "includeFiles": "api/_lib/weekeditie-blokken.json"
     },
+    "api/cron/onboarding-gepland.js": { "maxDuration": 120 },
+    "api/onboarding-gepland.js": { "maxDuration": 120 },
     "api/**/*.js": {
       "maxDuration": 30,
       "memory": 1024
@@ -298,6 +300,10 @@
     {
       "path": "/api/cron/onboarding-auto-afronden",
       "schedule": "10 7 * * *"
+    },
+    {
+      "path": "/api/cron/onboarding-gepland",
+      "schedule": "5 7-17 * * *"
     },
     {
       "path": "/api/cron/onboarding-spiegel-sync",

@@ -371,6 +371,16 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   OUDE DOSSIERS (start > 30 d, niet ingevuld): niet in de cadans; één laatste mail via de knop (typ
   VERSTUUR), 7 dagen later automatisch afgerond (oud_dossier) → check-in. Migratie
   docs/sql-migrations/2026-10-28-onboarding-opvolgflow.sql.
+- Geplande aanmelding (2026-12-17, Maxim) — een onboarding pas op een LATERE DAG aanmaken, omdat aanmaken meteen
+  de welkomstmail (automation on_onboarding_created), de WhatsApp en de LMS-uitnodiging stuurt. Tabel
+  `onboarding_geplande_aanmeldingen` (gepland → bezig → uitgevoerd | mislukt | geannuleerd; één open per klant; start ≥
+  uitvoeren_op; migratie docs/sql-migrations/2026-12-17-onboarding-gepland.sql). Cron `api/cron/onboarding-gepland.js`
+  (5 7-17 * * * UTC = rond 08:05 Brussel, elk uur opnieuw; ?dry=1) voert hem uit via DEZELFDE flow als de knop Aanmelden:
+  `maakOnboarding` geëxporteerd uit api/onboarding-create.js (met `startGrensOverslaan` — de +3-dagengrens gold bij het
+  plannen — en `wachtOpAutomations`). Claim/herkansing in `api/_lib/onboarding-gepland.js` (5xx van de cron max 3 pogingen,
+  409 = er loopt al een onboarding → mislukt; vastgelopen 'bezig' > 15 min wordt opnieuw opgepakt, veilig door de 409).
+  Blok bovenaan Onboarding › Actief (`views/onboarding-gepland-v2.js`) met "Nu aanmaken" / "Annuleren"
+  (`api/onboarding-gepland.js`, recht onboarding.create). Plannen zelf heeft (nog) geen scherm: één rij invoegen.
 - Studentencheck-in (2026-10-27) — "Jouw DFO-check-in" voor BESTAANDE studenten op
   www.deforexopleiding.nl/checkin (dfo-website): LMS-pop-up (één keer) + balk met een persoonlijke
   code tot verstuurd. DATA IN HET LMS (dfo-lms): `hlms_checkin_campagne` (concept → test → live ⇄

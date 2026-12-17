@@ -452,7 +452,7 @@
       searchHtml,
     ]);
   }
-  window.__onbRefetch = () => { _page.active = 1; _page.archived = 1; refetchAll(); };
+  window.__onbRefetch = () => { _page.active = 1; _page.archived = 1; refetchAll(); if (window.__onbGepland) window.__onbGepland.laad(); };
 
   // ── Automation-interesse (27 okt 2026) ─────────────────────────────────
   // De klant koos in de onboarding "Ja, bel mij" bij de automation-vraag.
@@ -746,6 +746,7 @@
     const pageMeta    = paginate(sorted, 'active');
     _rowsForClick.active = pageMeta.slice;
     return `
+      ${window.__onbGepland ? window.__onbGepland.blok() : ''}
       ${kpisActive(raw)}
       ${toolbar('active')}
       ${startTabs(startCounts(raw))}
