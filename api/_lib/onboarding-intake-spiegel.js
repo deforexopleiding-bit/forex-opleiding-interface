@@ -90,9 +90,22 @@ export function snelleStart(ob, minDagen = intakePotMinDagen()) {
   return d !== null && d <= minDagen;
 }
 
+/**
+ * ── EEN MEMBERSHIP KOMT NOOIT IN DE POT (Maxim, 17 december 2026) ─────────
+ * Een intake is een gesprek met een mentor vóór de 1-op-1 begeleiding. Een
+ * membership heeft geen mentor: "een membership is een membership". Het
+ * traject-type beslist (`onboarding_trajecten.type`), niet het label. Type
+ * niet gelezen of onbekend → géén membership (dan blijft de oude regel gelden).
+ * PURE.
+ */
+export function isMembership(ob) {
+  return String(ob?.traject?.type || '').trim().toLowerCase() === 'membership';
+}
+
 /** Komt deze onboarding vanzelf in de pot? PURE. */
 export function hoortVanzelfInPot(ob, vanaf = intakePotVanaf(), minDagen = intakePotMinDagen()) {
   if (!ob?.created_at) return false;
+  if (isMembership(ob)) return false;
   if (new Date(ob.created_at).getTime() < new Date(vanaf).getTime()) return false;
   return !snelleStart(ob, minDagen);
 }
@@ -120,7 +133,7 @@ export async function spiegelIntake(lms, onboardingId) {
   try {
     const { data: ob, error } = await supabaseAdmin
       .from('onboardings')
-      .select('id, customer_id, customer_name, status, archived_at, auto_afgerond_op, auto_afgerond_sessie_id, answers, mentor_user_id, created_at, start_date, dfo_lms_student_id, is_test, traject:onboarding_trajecten(label)')
+      .select('id, customer_id, customer_name, status, archived_at, auto_afgerond_op, auto_afgerond_sessie_id, answers, mentor_user_id, created_at, start_date, dfo_lms_student_id, is_test, traject:onboarding_trajecten(label, type)')
       .eq('id', onboardingId)
       .maybeSingle();
     if (error) throw new Error('onboarding lezen: ' + error.message);
@@ -141,7 +154,7 @@ export async function spiegelIntake(lms, onboardingId) {
       throw new Error('hlms_intake lezen: ' + bErr.message);
     }
     if (!bestaand && !hoortVanzelfInPot(ob)) {
-      return { resultaat: snelleStart(ob) ? 'snelle-start' : 'van-voor-de-uitrol' };
+      return { resultaat: isMembership(ob) ? 'membership' : (snelleStart(ob) ? 'snelle-start' : 'van-voor-de-uitrol') };
     }
     // Een nieuwe rij voor een onboarding die al dicht is: niet nodig.
     if (!bestaand && crmStandVoorIntake(ob) !== 'open') return { resultaat: 'niet-open' };

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  crmStandVoorIntake, hoortVanzelfInPot, intakePotVanaf,
+  crmStandVoorIntake, hoortVanzelfInPot, intakePotVanaf, isMembership,
 } from '../api/_lib/onboarding-intake-spiegel.js';
 
 test('DE STAND IN DE POT volgt de CRM-status', () => {
@@ -45,4 +45,18 @@ test('VÓÓR DE MIGRATIE: de nieuwe kolommen worden herkend als ontbrekend, een 
   assert.equal(isNieuweKolomOntbreekt({ code: 'PGRST204', message: "Could not find the 'mentor_id' column of 'hlms_intake'" }), true);
   assert.equal(isNieuweKolomOntbreekt({ code: '42703', message: 'column "bedenktijd_status" does not exist' }), true);
   assert.equal(isNieuweKolomOntbreekt({ code: '42501', message: 'permission denied' }), false);
+});
+
+test('EEN MEMBERSHIP KOMT NOOIT VANZELF IN DE POT (17 dec 2026)', () => {
+  const vanaf = '2026-10-06T00:00:00+02:00';
+  const laat = { created_at: '2026-12-01T08:00:00Z', start_date: '2027-03-01' };
+  assert.equal(hoortVanzelfInPot({ ...laat, traject: { type: '1op1' } }, vanaf, 14), true);
+  assert.equal(hoortVanzelfInPot({ ...laat, traject: { type: 'membership' } }, vanaf, 14), false);
+  assert.equal(hoortVanzelfInPot({ ...laat, traject: { type: ' Membership ' } }, vanaf, 0), false);
+  //  Type niet gelezen of onbekend: de oude regel.
+  assert.equal(hoortVanzelfInPot({ ...laat, traject: null }, vanaf, 14), true);
+  assert.equal(isMembership({ traject: { label: 'Membership — 36 maanden' } }), false);
+  //  De spiegel leest het type mee.
+  const bron = readFileSync(new URL('../api/_lib/onboarding-intake-spiegel.js', import.meta.url), 'utf8');
+  assert.match(bron, /onboarding_trajecten\(label, type\)/);
 });
