@@ -4,7 +4,7 @@
 // Server-to-server: x-internal-token == OPSTARTSESSIE_SECRET (zelfde geheim als
 // public-opstartsessie-book; de website-route /api/cadeau-mail roept dit aan).
 //
-// Body: { cadeau: 'checklist', email, score }
+// Body: { cadeau: 'checklist', email, score } of { cadeau: 'reken', email, winratio, risico }
 // Antwoord:
 //   200 { ok: true, verstuurd: true }               mail is weg
 //   200 { ok: true, verstuurd: true, al: true }     er ging al een mail weg (niets opnieuw)
@@ -31,7 +31,7 @@ export default async function handler(req, res) {
 
   const v = valideerCadeauMailVerzoek(req.body);
   if (!v.ok) return res.status(400).json({ ok: false, error: v.fout });
-  const { cadeau, email, score } = v;
+  const { cadeau, email, score, cijfers } = v;
 
   // De lead: zelfde adres én dit cadeau als campagne (gezet door de poort op de website).
   const { data: leads, error: lErr } = await supabaseAdmin.from('leads')
@@ -56,7 +56,7 @@ export default async function handler(req, res) {
   if (!besluit.mag && besluit.reden === 'al_verstuurd') return res.status(200).json({ ok: true, verstuurd: true, al: true });
   if (!besluit.mag) return res.status(429).json({ ok: false, code: 'TE_VEEL_POGINGEN' });
 
-  const mail = bouwCadeauMail(cadeau, { voornaam: lead.voornaam, score });
+  const mail = bouwCadeauMail(cadeau, { voornaam: lead.voornaam, score, cijfers });
   let r;
   try {
     r = await sendEmailViaSmtp({ fromMailbox: MAIL_VAN, to: lead.email, subject: mail.subject, text: mail.text, html: mail.html });

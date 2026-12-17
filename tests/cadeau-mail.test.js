@@ -63,7 +63,7 @@ test('route: intern geheim, lead uit de DB (campagne = cadeau), logboek bij de l
   const src = readFileSync(join(ROOT, 'api/public-cadeau-mail.js'), 'utf8');
   assert.match(src, /req\.headers\['x-internal-token'\] !== verwacht/);
   assert.match(src, /\.ilike\('email', email\)\.eq\('campagne', cadeau\)/);
-  assert.match(src, /bouwCadeauMail\(cadeau, \{ voornaam: lead\.voornaam, score \}\)/);
+  assert.match(src, /bouwCadeauMail\(cadeau, \{ voornaam: lead\.voornaam, score, cijfers \}\)/);
   assert.match(src, /from\('berichten_log'\)\.insert\(\{/);
   assert.match(src, /status: r\?\.ok \? 'verstuurd' : 'mislukt'/);
   assert.match(src, /to: lead\.email/, 'altijd naar het adres van de lead');
@@ -93,4 +93,76 @@ test('gespreksblok (26 nov, Maxim): letterlijke tekst, onder de checklist, vóó
   assert.ok(hpos.every((p) => p >= 0), JSON.stringify(hpos));
   assert.deepEqual([...hpos].sort((a, b) => a - b), hpos, 'volgorde html');
   assert.ok(h.includes('financiële situatie'), 'trema');
+});
+
+// ── /reken: de rekentafel (17 dec 2026, Maxim) ──────────────────────────────
+// Zelfde testgetallen als dfo-website lib/reken.test.ts (de rekenregels moeten gelijk blijven).
+import { RISICO, WINRATIO, geldigeCijfers, procentTekst, rekenTafel } from '../api/_lib/cadeau-mail.js';
+
+const REKEN_GEVALLEN = [
+  // [winratio, risico] → r, procent, reeks, reeksProcent
+  [[40, 1], { r: 60, procent: 60, reeks: 7, reeksProcent: 7 }],
+  [[20, 0.5], { r: -20, procent: -10, reeks: 13, reeksProcent: 6.5 }],
+  [[25, 2], { r: 0, procent: 0, reeks: 11, reeksProcent: 22 }],
+  [[70, 0.25], { r: 180, procent: 45, reeks: 4, reeksProcent: 1 }],
+  [[55, 1.75], { r: 120, procent: 210, reeks: 5, reeksProcent: 8.75 }],
+];
+
+test('reken: de rekenregels (1:3 vast, 100 trades, verwachte langste reeks verliezen)', () => {
+  for (const [[winratio, risico], v] of REKEN_GEVALLEN) {
+    const u = rekenTafel({ winratio, risico });
+    assert.deepEqual({ r: u.r, procent: u.procent, reeks: u.reeks, reeksProcent: u.reeksProcent }, v, `${winratio}% / ${risico}%`);
+    assert.equal(u.winnend + u.verliezend, 100);
+  }
+  assert.deepEqual(WINRATIO, { min: 20, max: 70, stap: 1 });
+  assert.deepEqual(RISICO, { min: 0.25, max: 2, stap: 0.25 });
+  assert.equal(procentTekst(60, true), '+60%');
+  assert.equal(procentTekst(-6.5, true), '−6,5%');
+  assert.equal(procentTekst(0, true), '0%');
+  assert.equal(procentTekst(0.25), '0,25%');
+});
+
+test('reken: verzoek met de twee schuifwaarden, binnen de grenzen', () => {
+  assert.deepEqual(valideerCadeauMailVerzoek({ cadeau: 'reken', email: 'Jan@X.be', winratio: 40, risico: 1 }),
+    { ok: true, cadeau: 'reken', email: 'jan@x.be', cijfers: { winratio: 40, risico: 1 } });
+  assert.equal(valideerCadeauMailVerzoek({ cadeau: 'reken', email: 'a@b.be', winratio: '35', risico: '0.75' }).ok, true);
+  for (const b of [
+    { winratio: 19, risico: 1 }, { winratio: 71, risico: 1 }, { winratio: 40.5, risico: 1 },
+    { winratio: 40, risico: 0 }, { winratio: 40, risico: 2.25 }, { winratio: 40, risico: 0.3 },
+    { winratio: 40 }, { risico: 1 }, { score: 4 }, { winratio: 'x', risico: 1 },
+  ]) assert.equal(valideerCadeauMailVerzoek({ cadeau: 'reken', email: 'a@b.be', ...b }).ok, false, JSON.stringify(b));
+  assert.equal(geldigeCijfers({ winratio: 65, risico: 1.5 }), true);
+  // De checklist blijft score-gebaseerd.
+  assert.equal(valideerCadeauMailVerzoek({ cadeau: 'checklist', email: 'a@b.be', winratio: 40, risico: 1 }).ok, false);
+});
+
+test('reken: mail met hun cijfers, het Dave-blok (eerste zin aangepast), knop naar de agenda, disclaimer', () => {
+  const m = bouwCadeauMail('reken', { voornaam: 'Jan', cijfers: { winratio: 40, risico: 1 } });
+  assert.equal(m.subject, 'Je rekentafel: wat blijft er over');
+  assert.equal(MAIL_VAN, 'welkom@deforexopleiding.nl');
+  const t = m.text;
+  assert.match(t, /Hoi Jan, hier is je rekentafel met de cijfers die je zelf koos\.\n\nDit is een gemiddelde over 100 trades, zonder kosten en zonder samengestelde groei\./);
+  assert.ok(t.includes('Winratio: 40% (40 van de 100 trades winnend)'));
+  assert.ok(t.includes('Risico per trade: 1% van je rekening'));
+  assert.ok(t.includes('Verhouding: 1:3 (vast)'));
+  assert.ok(t.includes('Na 100 trades: gemiddeld +60% van je rekening (40 × 3R − 60 × 1R = +60R)'));
+  assert.ok(t.includes('Verliezen op rij: reken op een reeks van ongeveer 7 verliezen na elkaar (−7% bij 1% risico)'));
+  assert.ok(t.includes('Break-even: bij 1:3 blijft er vanaf 25% winratio gemiddeld iets over'));
+  const A1 = 'Je hebt nu zelf gerekend. Maar laat ons eerlijk zijn: bij traden komt veel meer kijken, en het is niet voor iedereen.';
+  assert.deepEqual(CADEAU_MAILS.reken.gesprek, {
+    kop: CADEAU_MAILS.checklist.gesprek.kop,
+    alineas: [A1, CADEAU_MAILS.checklist.gesprek.alineas[1], CADEAU_MAILS.checklist.gesprek.alineas[2]],
+  });
+  assert.ok(t.includes('waarom wij wel resultaat behalen?'));
+  const pos = [t.indexOf('Break-even: '), t.indexOf('Je bent al verder dan je denkt.'), t.indexOf(A1), t.indexOf('Plan een open gesprek met Dave: https://www.deforexopleiding.nl/agenda/strategiescan?cadeau=reken'), t.indexOf('Twintig minuten via Zoom.'), t.indexOf(DISCLAIMER)];
+  assert.ok(pos.every((p) => p >= 0), JSON.stringify(pos));
+  assert.deepEqual([...pos].sort((a, b) => a - b), pos, 'volgorde');
+  assert.match(m.html, /href="https:\/\/www\.deforexopleiding\.nl\/agenda\/strategiescan\?cadeau=reken"/);
+  assert.doesNotMatch(t, /gratis|t\.w\.v|€|plekken|beperkt|laatste kans|garandeer|winst|nu nog|snel|Je herkent nu/i);
+  // Negatief resultaat en decimalen.
+  const n = bouwCadeauMail('reken', { voornaam: 'Jan', cijfers: { winratio: 20, risico: 0.5 } });
+  assert.ok(n.text.includes('gemiddeld −10% van je rekening (20 × 3R − 80 × 1R = −20R)'));
+  assert.ok(n.text.includes('ongeveer 13 verliezen na elkaar (−6,5% bij 0,5% risico)'));
+  assert.throws(() => bouwCadeauMail('reken', { voornaam: 'Jan', cijfers: { winratio: 99, risico: 1 } }));
+  assert.equal(LOG_SOORT('reken'), 'cadeau-reken');
 });
