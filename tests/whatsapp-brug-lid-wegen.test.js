@@ -297,7 +297,7 @@ test('geen LID-koppeling is iets anders dan geen gesprek', () => {
 test('een gevonden maar leeg gesprek is geen fout', () => {
   const b = bron();
   const i = b.indexOf('async historiek(');
-  const blok = b.slice(i, i + 3200);
+  const blok = b.slice(i, i + 4200);
   assert.match(blok, /leeg   : berichten\.length === 0/);
   assert.match(blok, /vorm   : gebruikteVorm/);
 });

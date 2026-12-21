@@ -289,23 +289,33 @@ test('het logregeltje draagt geen nummer', () => {
 // ÉÉN FUNCTIE, TWEE PLEKKEN
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('de lidkaart gebruikt hem', () => {
+test('de opzoeker gebruikt hem', () => {
+  // Sinds 21 december is vraagLid() de enige vraag van de opzoeker (de
+  // bulkopbouw koppelingenUitApi is weg). Ook daar eerst het nummer bruikbaar
+  // maken, dan pas vragen.
   const b = readFileSync(WA, 'utf8');
-  const i = b.indexOf('async function koppelingenUitApi');
-  const blok = b.slice(i, i + 1400);
+  const i = b.indexOf('async function vraagLid');
+  const blok = b.slice(i, i + 1600);
   assert.match(blok, /await internationaal\(nummer\)/);
-  assert.ok(blok.indexOf('internationaal(nummer)') < blok.indexOf('lidViaNumberId('),
+  assert.ok(blok.indexOf('internationaal(nummer)') < blok.indexOf('lidViaNumberIdRes('),
     'eerst het nummer bruikbaar maken, dan pas vragen');
+  assert.match(blok, /lidViaNumberIdRes\(bruikbaar\)/);
 });
 
-test('de kaart wordt met het ORIGINELE nummer gevuld', () => {
+test('de kaart wordt met het ORIGINELE nummer gevuld', async () => {
   // Het CRM kent het nummer zoals het in de leadlijst staat. Zou de kaart onder
   // het internationale nummer gaan zitten, dan vindt chatIdVoor() hem niet meer.
-  const b = readFileSync(WA, 'utf8');
-  const i = b.indexOf('async function koppelingenUitApi');
-  const blok = b.slice(i, i + 1400);
-  assert.match(blok, /paren\.push\(\[nummer, viaA\]\)/);
-  assert.match(blok, /paren\.push\(\[nummer, viaB\]\)/);
+  // De opzoeker bewaart onder het nummer waarmee hij gevraagd werd; vraagLid()
+  // vertaalt alleen voor de vraag aan WhatsApp.
+  const { maakOpzoeker } = await import('../services/whatsapp-brug/lib/opzoeker.js');
+  const gezet = [];
+  const o = maakOpzoeker({
+    vraag: async () => ({ status: 'gelukt', jid: '111222333444555@lid' }),
+    wacht: async () => {}, bijGelukt: (n, j) => gezet.push([n, j]),
+  });
+  await o.zoek('0472223752');
+  assert.deepEqual(gezet, [['0472223752', '111222333444555@lid']]);
+  assert.equal(o.bekend('0472223752'), '111222333444555@lid');
 });
 
 test('versturen gebruikt dezelfde functie', () => {

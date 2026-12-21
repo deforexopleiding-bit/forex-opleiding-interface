@@ -15,8 +15,10 @@
 // mogen kennen — en vragen WhatsApp welke identiteit daarbij hoort. Over wie
 // niet op de lijst staat wordt niets gevraagd en niets bewaard.
 //
-// De kaart leeft alleen in geheugen. Na een herstart is hij leeg en bouwt hij
-// zich opnieuw op bij de eerstvolgende leadlijst-ronde.
+// De kaart wordt niet meer in één keer opgebouwd (dat kostte op 17 november
+// de koppeling met WhatsApp). Elke koppeling komt via lib/opzoeker.js binnen
+// met zet(), per bericht of in een kleine opwarmronde, en wordt op schijf
+// bewaard (lib/kaartbestand.js) zodat hij een herstart overleeft.
 
 import { deelSleutel, sleutelVorm } from './sleutel.js';
 
@@ -88,6 +90,30 @@ export function maakLidkaart() {
     jidVoorNummer(nummer) {
       if (!nummer) return null;
       return nummerNaarJid.get(String(nummer)) || null;
+    },
+
+    /**
+     * EÉN koppeling toevoegen, zonder de rest opnieuw op te bouwen.
+     *
+     * Sinds 21 december is dit de gewone weg: de kaart groeit per nummer, op
+     * het moment dat er een bericht vertrekt of binnenkomt (zie opzoeker.js),
+     * in plaats van in één bulkronde over de hele leadlijst. Zelfde
+     * wegschrijfregels als bouw(): onder de volledige én de kale LID.
+     */
+    zet(nummer, lid) {
+      if (!nummer || !lid) return false;
+      const volledig = String(lid);
+      const deel = deelSleutel(volledig);
+      const cijfers = deel.vol;
+      if (!cijfers) return false;
+      // Alleen een LID hoort in deze kaart; een @c.us-antwoord is geen vertaling.
+      if (volledig.includes('@') && !/@lid$/i.test(volledig)) return false;
+      nummerNaarLid.set(String(nummer), cijfers);
+      lidNaarNummer.set(cijfers, String(nummer));
+      if (deel.basis && deel.basis !== cijfers) lidNaarNummer.set(deel.basis, String(nummer));
+      if (volledig.includes('@')) nummerNaarJid.set(String(nummer), volledig);
+      laatsteOpbouw = new Date().toISOString();
+      return true;
     },
 
     /**

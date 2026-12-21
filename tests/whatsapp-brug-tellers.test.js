@@ -299,7 +299,7 @@ test('de oploswegen zijn een vaste lijst', () => {
   // Deze test hoort rood te worden bij elke uitbreiding — dat is zijn functie.
   assert.deepEqual([...OPLOS_WEGEN].sort(),
     ['contact', 'contact_zonder_nummer', 'geen_jid', 'jid', 'lidkaart',
-     'lidkaart_basis', 'mislukt', 'onbruikbaar']);
+     'lidkaart_basis', 'lokaal', 'mislukt', 'onbruikbaar']);
 });
 
 test('elke weg wordt apart geteld', () => {

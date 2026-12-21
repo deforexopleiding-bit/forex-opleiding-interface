@@ -205,6 +205,9 @@ test('de brug heeft de route /leadlijst/ververs, achter auth, en geeft geen numm
   const m = bron.match(/app\.post\('\/leadlijst\/ververs', auth,[\s\S]*?\n\}\);/);
   assert.ok(m, 'route ontbreekt of staat niet achter auth');
   assert.match(m[0], /leadlijst\.ververs\(\)/);
-  assert.match(m[0], /herbouwLidkaart\(\)/);
+  // Sinds 21 december GEEN LID-opbouw meer in deze route: dat was het werk
+  // waarna WhatsApp het apparaat afmeldde. Een nieuw nummer wordt per bericht
+  // opgezocht (services/whatsapp-brug/lib/opzoeker.js).
+  assert.doesNotMatch(m[0], /herbouwLidkaart|warmOp|bouwLidkaart/);
   assert.doesNotMatch(m[0], /nummers\(\)/);
 });

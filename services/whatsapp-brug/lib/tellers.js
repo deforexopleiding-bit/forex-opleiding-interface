@@ -49,6 +49,10 @@ export const OPLOS_WEGEN = ['jid', 'lidkaart', 'lidkaart_basis', 'contact',
   //                 twee ronden op stukgelopen. Een fout antwoord hoort een
   //                 eigen naam te hebben.
   'onbruikbaar',
+  //   lokaal — de lokale koppeltabel van WhatsApp Web gaf het nummer achter
+  //                 een LID, zonder vraag aan de servers (sinds 21 december,
+  //                 toen de bulkopbouw van de lidkaart verdween).
+  'lokaal',
   //   lidkaart_basis — de kaart raakte pas na het afsnijden van het
   //                 apparaat-achtervoegsel. Apart geteld, want dit getal IS de
   //                 meting: blijft hij nul, dan was dat vermoeden onjuist.
