@@ -34,6 +34,9 @@ export default async function handler(req, res) {
     laatste_hartslag_iso: nu,
     soort,
     verbonden   : b.verbonden === true,
+    // Een tijdstip, geen persoonsgegeven. Zie api/_lib/brug-waakhond.js.
+    niet_verbonden_sinds: typeof b.niet_verbonden_sinds === 'string'
+      && Number.isFinite(Date.parse(b.niet_verbonden_sinds)) ? b.niet_verbonden_sinds : null,
     gezien      : Number.isFinite(Number(b.gezien)) ? Number(b.gezien) : null,
     doorgelaten : Number.isFinite(Number(b.doorgelaten)) ? Number(b.doorgelaten) : null,
     herverbinden: b.herverbinden && typeof b.herverbinden === 'object'
@@ -46,9 +49,23 @@ export default async function handler(req, res) {
 
   // De stil-teller hoort bij de waakhond, niet bij de brug: een binnengekomen
   // hartslag zet hem terug op nul.
+  //
+  // Het meld-merk gaat alleen weg als de brug ook VERBONDEN is. Werd het bij
+  // elke hartslag gewist, dan mailde de waakhond bij een brug die leeft maar
+  // niet verbonden is elke vijf minuten opnieuw. Een losse gebeurtenis
+  // (verbinding_verbroken) draagt geen verbonden-vlag en wist dus niets.
   const { data: bestaand } = await supabaseAdmin
     .from('app_settings').select('value').eq('key', SLEUTEL).maybeSingle();
-  const samen = { ...(bestaand?.value || {}), ...waarde, stil_waarnemingen: 0, gemeld_op: null };
+  const vorig = bestaand?.value || {};
+  const isHartslag = soort === 'hartslag';
+  const samen = {
+    ...vorig, ...waarde,
+    // Een gebeurtenis draagt geen tijdstip van de storing; de vorige stand
+    // daarvan blijft staan.
+    ...(isHartslag ? {} : { niet_verbonden_sinds: vorig.niet_verbonden_sinds ?? null }),
+    stil_waarnemingen: 0,
+    gemeld_op: isHartslag && waarde.verbonden ? null : (vorig.gemeld_op || null),
+  };
 
   const rij = { key: SLEUTEL, value: samen, updated_at: nu };
   const { error } = bestaand

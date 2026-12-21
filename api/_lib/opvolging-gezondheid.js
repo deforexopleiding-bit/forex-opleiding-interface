@@ -233,7 +233,10 @@ export function beoordeelPrintweergave({ bereikbaar, fout, html, versie, verwach
 // doorgelaten. Verbonden zijn is niet genoeg — een brug die alles ziet en niets
 // doorlaat is net zo stuk als een brug die eruit ligt, alleen stiller.
 
-export function controleerBrug({ status, fout, configFout }) {
+/** Zo lang mag de brug niet verbonden zijn voordat het een FOUT is. */
+export const NIET_VERBONDEN_FOUT_MIN = 30;
+
+export function controleerBrug({ status, fout, configFout, nuMs = Date.now() }) {
   if (!status) {
     // Zie de kop van dit blok: alleen ONTBREKENDE CONFIGURATIE is 'niet
     // gemeten'. Een 401, een 500 of een VPS die niet opneemt zijn storingen.
@@ -266,6 +269,31 @@ export function controleerBrug({ status, fout, configFout }) {
   // aan één kant rood wordt in plaats van stil.
   const t = status.gebeurtenissen || status.tellers || null;
 
+  // ── NIET VERBONDEN GAAT VÓÓR DE TELLERS ──────────────────────────────────
+  // Van 17 november tot 21 december lag de brug stil. Een brug die niet
+  // verbonden is, is stuk — ongeacht of hij tellers meestuurt. Stond deze
+  // vraag ná de tellercheck, dan kon een brug zonder tellers (of een oudere
+  // versie) 'niet gemeten' opleveren terwijl hij eruit lag.
+  //
+  // Korter dan 30 minuten niet verbonden is nog geen storing: dat is een
+  // herstart of een herverbinding die loopt. Dan 'niet gemeten', met de reden.
+  if (status.verbonden !== true) {
+    const sindsMs = Date.parse(status.niet_verbonden_sinds || '');
+    const minuten = Number.isFinite(sindsMs) ? Math.floor((nuMs - sindsMs) / 60000) : null;
+    const afm = status.laatste_afmelding && typeof status.laatste_afmelding === 'object'
+      ? `${status.laatste_afmelding.reden || '?'} op ${status.laatste_afmelding.op || '?'}` : null;
+    const getallen = { verbonden: false, niet_verbonden_sinds: status.niet_verbonden_sinds || null,
+      minuten, wacht_op_qr: status.wacht_op_qr === true, laatste_afmelding: afm };
+    if (minuten !== null && minuten < NIET_VERBONDEN_FOUT_MIN) {
+      return uit('brug', NIET_GEMETEN, getallen,
+        `De brug is pas ${minuten} minuten niet verbonden (herstart of herverbinding loopt). Onder de ${NIET_VERBONDEN_FOUT_MIN} minuten is dat nog geen storing.`);
+    }
+    return uit('brug', FOUT, getallen,
+      'De brug is niet verbonden' + (minuten !== null ? ` — al ${minuten} minuten` : '')
+      + '. Er komt geen enkel WhatsApp-bericht binnen.'
+      + (status.wacht_op_qr === true ? ' Er staat een QR klaar: opnieuw koppelen via het CRM.' : ''));
+  }
+
   // GEEN TELLERS IS IETS ANDERS DAN NUL GEZIEN. Draait er een brug die dit blok
   // helemaal niet meestuurt, dan hebben we niets gemeten — en dat is een eigen
   // reden, geen '0 gebeurtenissen'.
@@ -277,10 +305,6 @@ export function controleerBrug({ status, fout, configFout }) {
   const gezien = Object.values(t.gezien || {}).reduce((n, v) => n + (Number(v) || 0), 0);
   const door   = Object.values(t.doorgelaten || {}).reduce((n, v) => n + (Number(v) || 0), 0);
 
-  if (status.verbonden !== true) {
-    return uit('brug', FOUT, { verbonden: false, gezien, doorgelaten: door },
-      'De brug is niet verbonden. Er komt geen enkel WhatsApp-bericht binnen.');
-  }
   if (gezien === 0) {
     return uit('brug', NIET_GEMETEN, { verbonden: true, gezien: 0, doorgelaten: door },
       'De brug is verbonden maar heeft sinds de laatste herstart niets gezien. Er valt dus niets te concluderen.');

@@ -165,10 +165,13 @@ test('de tweede waarneming op rij is wél alarm', () => {
   assert.match(r.uitleg, /20 minuten/);
 });
 
-test('een brug die ademt maar niet verbonden is, is ook stuk', () => {
+test('een brug die ademt maar niet verbonden is, is ook stuk — maar het alarm loopt via de 30-minutenregel', () => {
+  // Dit mailde vroeger meteen, en omdat elke hartslag het meld-merk wiste zou
+  // dat elke vijf minuten opnieuw gebeurd zijn. Of 'niet verbonden' een
+  // storing is, beslist nu beoordeelVerbinding() (tests/brug-verbinding-waakhond.test.js).
   const r = beoordeelHartslag({ nuMs: NU, laatsteIso: gel(1), verbonden: false });
   assert.equal(r.staat, LEEFT);
-  assert.equal(r.alarm, true);
+  assert.equal(r.alarm, false);
   assert.equal(r.losgekoppeld, true);
 });
 
