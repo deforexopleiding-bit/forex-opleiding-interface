@@ -38,6 +38,9 @@ export function laadConfig() {
     nummersPad     : lees('CRM_NUMMERS_PATH', '/api/opvolging-whatsapp-nummers'),
     nummersIntervalMs: Math.max(60, Number(lees('NUMMERS_INTERVAL_SEC', '300')) || 300) * 1000,
     sessiePad      : lees('SESSIE_PAD', './.wwebjs_auth'),
+    // De nummerkaart op schijf (nummer → jid/LID + tijdstip). Leeg = naast de
+    // sessiemap; zie lib/kaartbestand.js.
+    kaartPad       : lees('NUMMERKAART_PAD') || null,
     chromiumPad    : lees('CHROMIUM_PAD') || null,
   };
 

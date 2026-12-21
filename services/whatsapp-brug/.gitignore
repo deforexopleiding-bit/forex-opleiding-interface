@@ -2,5 +2,10 @@ node_modules/
 .env
 # LocalAuth-sessie: hier staat de ingelogde WhatsApp-sessie in. Nooit committen.
 .wwebjs_auth/
+# Apart gezette (dode) sessies: ook een ingelogde sessie. Nooit committen.
+.wwebjs_auth.dood-*/
+# De nummerkaart (nummer → jid). Persoonsgegevens: blijft op de VPS.
+brug-nummerkaart.json
+brug-nummerkaart.json.tmp
 .wwebjs_cache/
 *.log

@@ -63,6 +63,48 @@ export function valtInVenster(scheduledAt, nuMs = Date.now()) {
   return ms >= Date.parse(vanIso) && ms <= Date.parse(totIso);
 }
 
+// ── EERST: DE ZOOMCALLS VAN VANDAAG EN MORGEN ────────────────────────────
+// Sinds 21 december zoekt de brug geen LID's meer op voor de hele leadlijst
+// (zie services/whatsapp-brug/lib/opzoeker.js): WhatsApp meldde het apparaat
+// twee keer af kort na zo'n opbouwronde. Vooraf opzoeken doet hij alleen nog
+// voor deze kleine lijst, in deze volgorde; al de rest per bericht.
+//
+// Geen verbreding van de privacygrens: het zijn nummers die al in `nummers`
+// staan, en de brug neemt alleen over wat ook op die lijst staat.
+
+const ZONE = 'Europe/Amsterdam';
+const dagIn = (ms) => new Intl.DateTimeFormat('en-CA', {
+  timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+}).format(new Date(ms));
+
+/**
+ * De nummers van de afspraken op vandaag en morgen (Amsterdamse dag), de
+ * vroegste eerst, elk nummer één keer.
+ *
+ * @param {Array<{lead_phone:string, scheduled_at:string, status?:string}>} afspraken
+ * @param {(raw:string) => string|null} normaliseer
+ * @param {number} [nuMs]
+ */
+export function eersteNummers(afspraken, normaliseer, nuMs = Date.now()) {
+  const vandaag = dagIn(nuMs);
+  const morgen = dagIn(nuMs + 24 * 60 * 60 * 1000);
+  const rijen = (Array.isArray(afspraken) ? afspraken : [])
+    .map((a) => ({ a, ms: Date.parse(a?.scheduled_at || '') }))
+    .filter(({ a, ms }) => Number.isFinite(ms)
+      && (!a.status || LEVENDE_STATUSSEN.includes(a.status))
+      && [vandaag, morgen].includes(dagIn(ms)))
+    .sort((x, y) => x.ms - y.ms);
+  const uit = [];
+  const gezien = new Set();
+  for (const { a } of rijen) {
+    const n = normaliseer(a.lead_phone);
+    if (!n || gezien.has(n)) continue;
+    gezien.add(n);
+    uit.push(n);
+  }
+  return uit;
+}
+
 // ── VANAF WELKE DAG DEKT DE LEADLIJST DE ZOOMCALL-LEADS? ─────────────────
 // Een dag vóór deze datum is voor sectie 3 NIET MEETBAAR, en dat is iets
 // anders dan 'er ging geen spraakbericht'. De brug gooide toen elk bericht

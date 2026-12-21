@@ -11,14 +11,19 @@
 // als WHATSAPP_BRUG_SECRET. Zonder dat geheim komt hier niets uit: een lijst met
 // telefoonnummers van klanten is precies wat je niet wilt lekken.
 //
-// Antwoord: { nummers: ['32470111222', ...], aantal: n }
+// Antwoord: { nummers: ['32470111222', ...], aantal: n, eerst: ['32470111222', ...] }
+//
+// `eerst` (sinds 21 december): de nummers met een zoomcall vandaag en morgen,
+// vroegste eerst. Een deelverzameling van `nummers`, zelfde vorm. De brug zoekt
+// alleen voor deze nummers vooraf een LID op; zie
+// services/whatsapp-brug/lib/opzoeker.js.
 // Alleen cijferreeksen — geen namen, geen taak-ids, geen notities. De brug heeft
 // aan meer niets, en wat je niet stuurt kan ook niet weglekken.
 
 import { supabaseAdmin } from './supabase.js';
 import { brugGeheimKlopt } from './_lib/whatsapp-brug-client.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
-import { venster, LEVENDE_STATUSSEN } from './_lib/opvolging-leadlijst-venster.js';
+import { venster, LEVENDE_STATUSSEN, eersteNummers } from './_lib/opvolging-leadlijst-venster.js';
 
 // De twee toestanden waarin we contact verwachten.
 //
@@ -69,7 +74,7 @@ export default async function handler(req, res) {
     const { vanIso, totIso } = venster();
     const { data: appts, error: apptErr } = await supabaseAdmin
       .from('follow_up_appointments')
-      .select('lead_phone')
+      .select('lead_phone, scheduled_at, status')
       .gte('scheduled_at', vanIso).lte('scheduled_at', totIso)
       .in('status', LEVENDE_STATUSSEN)
       .not('lead_phone', 'is', null)
@@ -93,8 +98,11 @@ export default async function handler(req, res) {
     // zichtbaar is dat de zoomcall-kant meedoet.
     console.log('[opvolging-whatsapp-nummers] ' + uniek.size + ' nummers (' +
       uitTaken + ' uit taken, ' + (uniek.size - uitTaken) + ' uit zoomcalls in het venster)');
+    // Alleen wat ook in `nummers` staat — 'eerst' verbreedt niets.
+    const eerst = eersteNummers(appts || [], normaliseerNummer).filter((n) => uniek.has(n));
     return res.status(200).json({
       nummers: [...uniek], aantal: uniek.size,
+      eerst,
       // Geen namen en geen ids — alleen tellingen, zodat /status kan laten zien
       // dat beide bronnen meedoen.
       bronnen: { taken: uitTaken, zoomcalls: uniek.size - uitTaken },

@@ -1,8 +1,61 @@
 # WhatsApp-brug
 
+## 21 december 2026 — afgemeld, vijf weken stil, en wat er nu anders is
+
+**Wat er gebeurde.** Op 17 november, vijf minuten na het koppelen, vroeg de brug
+in één ronde de LID op van alle 326 leadnummers (`getNumberId` 381×, daarna
+`getChatById` 72× voor wie niets gaf), en hij herhaalde dat elke vijf minuten
+voor wie leeg bleef. Vier seconden na die ronde meldde WhatsApp het apparaat af
+(LOGOUT). De koppeling daarvoor ging precies zo. Daarna:
+
+1. `LocalAuth.logout()` wiste de sessiemap, en de bibliotheek gooide in een
+   handler waar niemand op wachtte 'Execution context was destroyed'
+   (`Client.js:558`) — een unhandledRejection die het proces liet crashen.
+2. Elke herstart probeerde de dode sessie, liep vast op 'Waiting failed:
+   30000ms exceeded', en dan gebeurde er **niets meer**: `start()` had geen
+   tweede poging, de wachthond had nog nooit een actie gezien en dus niets om
+   te vergelijken.
+3. De waakhond in het CRM wachtte op een hartslag die in productie nooit was
+   aangekomen (er stond geen rij `whatsapp_brug_hartslag`), en 'nooit gezien'
+   gaf bewust geen alarm. De dagelijkse controle zag wél FOUT, maar die stond
+   tussen de andere punten van de dagelijkse opvolgingsmail.
+
+**De nieuwe regels.**
+
+| | |
+|---|---|
+| **Geen bulkopbouw** | Bij het verbinden wordt niets meer in één keer opgevraagd. Een nummer wordt opgezocht als er een bericht voor binnenkomt of uitgaat (`lib/opzoeker.js`, met cache). |
+| **Kleine opwarmronde** | 60 s na `ready`, daarna op het leadlijst-ritme: hoogstens 40 vragen per ronde, minstens 3 s ertussen, alleen de lijst `eerst` (zoomcalls van vandaag en morgen). |
+| **Lokaal eerst** | Eerst wat de telefoon al weet (`WAWebApiContact.getCurrentLid`/`getPhoneNumber`, geen netwerk), dan pas `getNumberId`. `getChatById` nooit meer in een ronde. |
+| **Negatieve cache** | Leeg antwoord: 24 uur niet opnieuw. Fout: 30 minuten, hoogstens 4 per nummer per dag. |
+| **Kaart op schijf** | `brug-nummerkaart.json` naast de sessiemap (of `NUMMERKAART_PAD`), rechten 600. Alleen nummer → jid, uitkomst en tijdstip; alleen nummers op de leadlijst. Wordt bij de start geladen. |
+| **Dode sessie** | LOGOUT, auth_failure of twee mislukte starts op rij: de sessiemap wordt **hernoemd** naar `.wwebjs_auth.dood-<tijdstip>` (nooit gewist) en de volgende start geeft een QR. |
+| **Starten mislukt** | Gaat naar de herverbinder: opnieuw met oplopende wachttijd, nooit meer stil. |
+| **Losgeslagen fouten** | `unhandledRejection`/`uncaughtException` worden opgevangen: browserfout → beheerst opnieuw verbinden; een echte programmeerfout → netjes afsluiten, systemd start vers. |
+| **Alarm** | Langer dan 30 minuten niet verbonden = FOUT in de dagelijkse controle én één mail van de waakhond (die nu zelf `/status` opvraagt in plaats van alleen op de hartslag te wachten). |
+
+**Nieuw in `/status`** (alleen tellingen en tijden, nooit een nummer):
+`niet_verbonden_sinds`, `laatste_afmelding` (`op`, `reden`), `sessie`
+(mislukte starts, dood ja/nee, laatste hernoeming) en `opzoekingen`
+(gekoppeld, negatieve cache, in wachttijd, per uur gelukt/leeg/fout,
+laatste ronde).
+
+**Bijwerken op de VPS.** Vervang `server.js`, de hele map `lib/`, `package.json`
+en `package-lock.json`, en herstart:
+
+```bash
+cd /opt/whatsapp-brug && sudo -u brug npm install --omit=dev --no-audit --no-fund
+sudo systemctl restart whatsapp-brug
+```
+
+Staat de oude, dode sessie er nog, dan wordt die na twee mislukte starts
+vanzelf hernoemd en komt er een QR: koppelen via het CRM. Wil je niet wachten,
+hernoem hem dan zelf (zie Onderhoud).
+
 ## ⚠ Lees eerst welke versie er écht draait
 
-`package.json` zegt `^1.26.0`. Op de VPS stond **1.34.7**, en dat verschil heeft
+`package.json` zei `^1.26.0`. Op de VPS stond **1.34.7** (nu 1.34.8; de
+ondergrens staat sinds december op `^1.34.8`), en dat verschil heeft
 vier ronden gekost.
 
 In 1.26.0 wordt de interne opslag van whatsapp-web.js blootgesteld als
@@ -509,16 +562,21 @@ plaats van twee. `uitgaand` wint, want die draagt het echte verzendmoment en het
 ## Onderhoud
 
 **De sessie is verlopen en er is een nieuwe QR nodig.** Gebeurt als Dave het
-apparaat ontkoppelt of WhatsApp de sessie intrekt. `journalctl` toont dan
-`authenticatie mislukt`. Haal de QR opnieuw op en scan; de map hoeft niet leeg.
+apparaat ontkoppelt of WhatsApp de sessie intrekt. De brug zet de dode sessie
+dan zelf apart (`.wwebjs_auth.dood-<tijdstip>`) en toont een QR. Scan die via
+het CRM.
 
-**Opnieuw beginnen.** Alleen als koppelen niet meer lukt:
+**Opnieuw beginnen.** Alleen als koppelen niet meer lukt. Een sessiemap wordt
+nooit verwijderd, alleen hernoemd:
 
 ```bash
 sudo systemctl stop whatsapp-brug
-sudo -u brug rm -rf /opt/whatsapp-brug/.wwebjs_auth
+sudo -u brug mv /opt/whatsapp-brug/.wwebjs_auth /opt/whatsapp-brug/.wwebjs_auth.dood-$(date +%Y%m%dT%H%M)
 sudo systemctl start whatsapp-brug
 ```
+
+Oude `.dood-`-mappen mogen na een paar weken weg, met de hand, als de nieuwe
+koppeling stabiel draait.
 
 **Code bijwerken.** `install.sh` opnieuw draaien vanuit een verse clone is de
 kortste weg: de code wordt vervangen, `.env` en de sessie blijven staan.
@@ -533,6 +591,6 @@ sudo -u brug npm update whatsapp-web.js
 sudo systemctl restart whatsapp-brug
 ```
 
-**Wat je hier nooit doet.** De map `.wwebjs_auth` committen of kopiëren: daar
+**Wat je hier nooit doet.** De map `.wwebjs_auth` (of een `.dood-`-kopie) committen of kopiëren: daar
 zit een ingelogde WhatsApp-sessie in. En `.env` staat op `chmod 600` omdat het
 geheim erin de leadlijst opvraagbaar maakt.

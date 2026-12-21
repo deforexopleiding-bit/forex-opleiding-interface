@@ -154,3 +154,26 @@ Een test die de brontekst leest en op `herverbinder.verbroken(` zoekt zou groen
 staan zonder één regel uit te voeren — precies de vorm die in
 [`opvolging-module.md`](opvolging-module.md) als alibi beschreven staat. Die
 bedrading wordt door **proef C** bewezen en door niets anders.
+
+## Aanvulling 21 december 2026 — vijf weken stil zonder alarm
+
+Wat deze vier lagen niet dekten, en sinds december wel:
+
+- **Een mislukte EERSTE start.** `start()` logde 'starten faalde' en deed daarna
+  niets; de herverbinder kwam alleen in actie na een verbroken verbinding. Nu gaat
+  een mislukte start naar de herverbinder (oplopende wachttijd).
+- **Een dode sessie.** Na LOGOUT, auth_failure of twee mislukte starts op rij wordt
+  de sessiemap hernoemd (`.wwebjs_auth.dood-<tijdstip>`, nooit gewist) en geeft de
+  volgende start een QR. `lib/sessie.js`.
+- **De crash na LOGOUT.** 'Execution context was destroyed' uit de bibliotheek
+  wordt opgevangen (`process.on('unhandledRejection'|'uncaughtException')`,
+  `lib/onverwacht.js`) en beheerst hersteld.
+- **Alarm zonder hartslag.** In productie bestond de rij `whatsapp_brug_hartslag`
+  niet; 'nooit gezien' gaf bewust geen alarm, dus de waakhond zweeg. De waakhond
+  vraagt nu zelf `/status` op en mailt één keer per storing zodra de brug langer
+  dan 30 minuten niet verbonden is (`beoordeelVerbinding` in
+  `api/_lib/brug-waakhond.js`). Een losse hartslag met `verbonden=false` geeft
+  geen directe mail meer: dat werd een mail per hartslag. De dagelijkse controle
+  rekent hetzelfde: vanaf 30 minuten FOUT, daaronder 'niet gemeten'.
+
+Zie ook de kop van `services/whatsapp-brug/README.md`.

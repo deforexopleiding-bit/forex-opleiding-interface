@@ -70,6 +70,10 @@ export function wachttijdVoor(poging) {
 export function maakHerverbinder({
   verbind, plan, annuleer, beeindig,
   meld = () => {}, log = () => {},
+  // Wordt aangeroepen bij elke mislukte poging — ook een poging die op de
+  // tijdslimiet stukliep. Zo kan de sessiebeheerder tellen hoe vaak de
+  // bewaarde sessie het niet deed (zie lib/sessie.js).
+  bijMislukt = () => {},
   nu = () => Date.now(),
   tijdslimietMs = POGING_TIJDSLIMIET_MS,
 }) {
@@ -137,6 +141,7 @@ export function maakHerverbinder({
         bezig = false;
         laatsteFout = String(e?.message || e || 'onbekend');
         log('[brug] herverbinden faalde:', laatsteFout);
+        try { await bijMislukt(e); } catch (_) { /* tellen mag de trap niet breken */ }
         verbroken('herverbinden faalde');
       }
     });

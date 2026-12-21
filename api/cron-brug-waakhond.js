@@ -32,13 +32,32 @@
 
 import { checkCronAuth, supabaseAdmin } from './supabase.js';
 import { sendEmailViaSmtp } from './_lib/send-email-core.js';
-import { beoordeelHartslag, bouwAlarmMail, STIL, LEEFT } from './_lib/brug-waakhond.js';
+import {
+  beoordeelHartslag, bouwAlarmMail, STIL, LEEFT,
+  beoordeelVerbinding, bouwVerbindingMail,
+} from './_lib/brug-waakhond.js';
+import { brugConfig, brugFetch } from './_lib/whatsapp-brug-client.js';
 import { SLEUTEL } from './brug-hartslag.js';
 import {
   beoordeelStilteBron, BRON_SETTING_KEY as STILTE_BRON_KEY,
 } from './_lib/lms-stilte.js';
 
 const MAIL_VAN = 'leads@deforexopleiding.nl';
+
+/**
+ * /status bij de brug zelf ophalen. Niet wachten tot de brug iets duwt: van
+ * 17 november tot 21 december duwde hij niets (geen hartslag in de databank),
+ * en dan kon de waakhond nooit alarm geven. Injecteerbaar voor de test.
+ */
+export async function haalBrugStatus(haal = brugFetch, cfg = brugConfig()) {
+  if (!cfg.ok) return { ok: false, configFout: true, fout: cfg.melding };
+  try {
+    return { ok: true, status: await haal('/status', { timeoutMs: 10000 }) };
+  } catch (e) {
+    return { ok: false, configFout: e?.code === 'GEEN_CONFIG',
+      fout: String(e?.message || e).slice(0, 200) + (e?.status ? ` (HTTP ${e.status})` : '') };
+  }
+}
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -60,15 +79,59 @@ export default async function handler(req, res) {
     verbonden: typeof stand.verbonden === 'boolean' ? stand.verbonden : null,
   });
 
+  // ── Verbonden? Zelf gaan kijken, niet alleen op de hartslag wachten ──────
+  const pull = await haalBrugStatus();
+  const verbinding = beoordeelVerbinding({
+    nuMs: nu.getTime(), pull, hartslag: stand,
+    vorigeSinds: stand.verbinding?.niet_verbonden_sinds || null,
+  });
+
   // De teller bijhouden, ook als er nog niet gemaild wordt: hij is het geheugen
   // tussen twee cron-runs en daarmee de reden dat één hikje geen mail wordt.
-  const nieuweStand = { ...stand, stil_waarnemingen: oordeel.staat === STIL ? oordeel.waarnemingen : 0 };
+  //
+  // Het meld-merk voor 'niet verbonden' staat APART (verbinding.gemeld_op) en
+  // gaat alleen weg als de brug weer verbonden is. Het oude merk (gemeld_op)
+  // werd bij ELKE hartslag gewist — ook bij een hartslag met verbonden=false —
+  // en dan had deze cron elke vijf minuten opnieuw gemaild.
+  const nieuweStand = {
+    ...stand,
+    stil_waarnemingen: oordeel.staat === STIL ? oordeel.waarnemingen : 0,
+    verbinding: {
+      niet_verbonden_sinds: verbinding.verbonden === false ? verbinding.sinds : null,
+      bron: verbinding.bron,
+      gemeten_op: nu.toISOString(),
+      gemeld_op: verbinding.verbonden === true ? null : (stand.verbinding?.gemeld_op || null),
+    },
+  };
 
   let mail = { verstuurd: false, reden: 'geen alarm' };
   const alGemeld = !!stand.gemeld_op;
-  if (oordeel.alarm && alGemeld) {
+  // Bevestigt /status dat de brug verbonden is, dan is een uitblijvende
+  // hartslag een leveringsprobleem (bv. CRM_BASE_URL), geen stille brug.
+  const hartslagAlarm = oordeel.alarm && verbinding.verbonden !== true;
+  const verbindingGemeld = !!nieuweStand.verbinding.gemeld_op;
+  if (verbinding.alarm && !verbindingGemeld) {
+    // ÉÉN mail per storing, ook als ook de hartslag stil is: dit is de
+    // duidelijkste van de twee, en twee mails over hetzelfde is ruis.
+    const ontvanger = process.env.OPVOLGING_GEZONDHEID_MAIL_TO || '';
+    if (!ontvanger) {
+      console.error('[brug-waakhond] brug ' + verbinding.minuten + ' min niet verbonden, maar OPVOLGING_GEZONDHEID_MAIL_TO ontbreekt');
+      mail = { verstuurd: false, reden: 'geen ontvanger ingesteld' };
+    } else {
+      const { subject, text } = bouwVerbindingMail({ oordeel: verbinding, nuIso: nu.toISOString() });
+      const r = await sendEmailViaSmtp({ fromMailbox: MAIL_VAN, to: ontvanger, subject, text });
+      mail = r?.ok ? { verstuurd: true, to: ontvanger, subject } : { verstuurd: false, reden: r?.reason || 'onbekend' };
+      if (r?.ok) {
+        nieuweStand.verbinding.gemeld_op = nu.toISOString();
+        // De hartslag-mail hoort bij dezelfde storing.
+        nieuweStand.gemeld_op = nieuweStand.gemeld_op || nu.toISOString();
+      } else console.error('[brug-waakhond] mail faalde:', r?.reason);
+    }
+  } else if (verbinding.alarm && verbindingGemeld) {
+    mail = { verstuurd: false, reden: 'niet verbonden: al gemeld op ' + nieuweStand.verbinding.gemeld_op };
+  } else if (hartslagAlarm && alGemeld) {
     mail = { verstuurd: false, reden: 'al gemeld op ' + stand.gemeld_op };
-  } else if (oordeel.alarm) {
+  } else if (hartslagAlarm) {
     const ontvanger = process.env.OPVOLGING_GEZONDHEID_MAIL_TO || '';
     if (!ontvanger) {
       console.error('[brug-waakhond] OPVOLGING_GEZONDHEID_MAIL_TO ontbreekt — alarm niet verstuurd');
@@ -84,8 +147,11 @@ export default async function handler(req, res) {
     }
   }
 
-  await supabaseAdmin.from('app_settings')
-    .update({ value: nieuweStand, updated_at: nu.toISOString() }).eq('key', SLEUTEL);
+  // UPSERT, geen update: zonder hartslag bestond deze rij in productie niet,
+  // en dan schreef de waakhond zijn geheugen nergens heen.
+  const { error: schrijfFout } = await supabaseAdmin.from('app_settings')
+    .upsert({ key: SLEUTEL, value: nieuweStand, updated_at: nu.toISOString() }, { onConflict: 'key' });
+  if (schrijfFout) console.error('[brug-waakhond] stand bewaren faalde:', schrijfFout.message);
 
   // ── De stilte-bron, als tweede en onafhankelijke wacht ─────────────────
   // Faalzacht en apart gemeld: een storing hier mag de hartslag-wacht
@@ -130,6 +196,8 @@ export default async function handler(req, res) {
   }
 
   console.log('[brug-waakhond]', oordeel.staat, '—', oordeel.uitleg,
-    '| alarm=' + oordeel.alarm, '| mail=' + mail.verstuurd);
-  return res.status(200).json({ ok: true, oordeel, mail, leeft: oordeel.staat === LEEFT, stilte_bron: stilte });
+    '| verbinding=' + (verbinding.verbonden === null ? 'onbekend' : verbinding.verbonden) + ' via ' + verbinding.bron
+    + (verbinding.verbonden === false ? ' (' + verbinding.minuten + ' min)' : ''),
+    '| alarm=' + (hartslagAlarm || verbinding.alarm), '| mail=' + mail.verstuurd);
+  return res.status(200).json({ ok: true, oordeel, verbinding, mail, leeft: oordeel.staat === LEEFT, stilte_bron: stilte });
 }

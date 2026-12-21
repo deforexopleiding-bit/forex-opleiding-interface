@@ -251,9 +251,15 @@ test('de drie aanroepers geven hun event-type mee', () => {
   assert.match(bron, /bepaalNummer\(jid, 'message_ack'\)/);
 });
 
-test('de kaartopbouw reset de opslagteller voordat hij vult', () => {
+test('elke nieuwe koppeling telt mee in de opslagteller', () => {
+  // Sinds 21 december groeit de kaart per nummer (lidkaart.zet via de
+  // opzoeker) in plaats van in één bulkopbouw; er valt dus niets meer te
+  // resetten. Wel moet elke weggeschreven koppeling geteld worden, anders
+  // valt sleutel_opslag naast sleutel_zoek stil weg.
   const bron = readFileSync(new URL('../services/whatsapp-brug/lib/whatsapp.js', import.meta.url), 'utf8');
-  const i = bron.indexOf('sleutelOpslagReset()');
-  const j = bron.indexOf('lidkaart.bouw(', i);
-  assert.ok(i > 0 && j > i, 'de reset hoort vóór de opbouw te staan, niet erna');
+  const i = bron.indexOf('bijGelukt: (nummer, jid) =>');
+  const blok = bron.slice(i, i + 300);
+  assert.match(blok, /lidkaart\.zet\(nummer, jid\)/);
+  assert.match(blok, /tellers\.sleutelOpslag\(sleutelVorm\(/);
+  assert.doesNotMatch(bron, /lidkaart\.bouw\(/, 'geen bulkopbouw meer');
 });

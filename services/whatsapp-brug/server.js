@@ -52,6 +52,9 @@ const hartslag = maakHartslag({
       gezien     : som(t.gezien),
       doorgelaten: som(t.doorgelaten),
       sinds      : wa.staat.laatsteActie || null,
+      // Sinds wanneer er geen verbinding is (null = verbonden). Het CRM meldt
+      // na 30 minuten; zie api/_lib/brug-waakhond.js.
+      niet_verbonden_sinds: wa.staat.nietVerbondenSinds || null,
       herverbinden: wa.herverbindStand ? wa.herverbindStand() : null,
     };
   },
@@ -82,6 +85,15 @@ app.get('/status', auth, (_req, res) => {
     laatste_actie  : wa.staat.laatsteActie,
     wacht_op_qr    : !wa.staat.verbonden && !!wa.staat.qrDataUrl,
     laatste_fout   : wa.staat.laatsteFout,
+    // Sinds wanneer niet verbonden (null = verbonden), en de laatste afmelding
+    // met tijdstip en reden. Zie lib/sessie.js voor wat er met een dode
+    // sessie gebeurt.
+    niet_verbonden_sinds: wa.staat.nietVerbondenSinds || null,
+    laatste_afmelding: wa.staat.laatsteAfmelding || null,
+    sessie         : wa.sessieStand(),
+    // Hoeveel vragen we WhatsApp stelden, per uur (gelukt/leeg/fout), en hoe
+    // groot de (negatieve) cache is. Alleen aantallen; zie lib/opzoeker.js.
+    opzoekingen    : wa.opzoekStatus(),
     // ── WAAROM DE CLIENT ERUIT LIGT, EN WAT ERAAN GEDAAN WORDT ────────────
     // Dit stond alleen in de hartslag en was dus nergens op te vragen. Op
     // 23 september lag de client eruit zonder fout en zonder QR, en er was
@@ -215,8 +227,13 @@ app.get('/historiek', auth, async (req, res) => {
 // De leadlijst NU verversen, in plaats van op de volgende ronde van vijf
 // minuten te wachten. Het CRM roept dit aan vlak nadat er een kaart bijkwam
 // (Leads bellen, Agenda doorsturen): zonder dit weigert /send dat nummer nog
-// tot vijf minuten lang. Daarna de LID-kaart, zodat ook een nummer dat alleen
-// onder een LID bekend is meteen herkend wordt.
+// tot vijf minuten lang.
+//
+// GEEN LID-OPBOUW MEER HIER. Dit draaide vroeger de volledige lidkaart-opbouw
+// over de hele leadlijst — precies het werk waar WhatsApp het apparaat op
+// 17 november voor afmeldde. Een nieuw nummer wordt nu opgezocht op het moment
+// dat er een bericht vertrekt of binnenkomt; de opwarmronde (zoomcalls van
+// vandaag en morgen) loopt los in de achtergrond.
 //
 // Geeft alleen aantallen terug — nooit een nummer. Een fout bij het ophalen
 // laat de vorige lijst staan (zie lib/leadlijst.js); dat staat dan in
@@ -224,9 +241,6 @@ app.get('/historiek', auth, async (req, res) => {
 app.post('/leadlijst/ververs', auth, async (_req, res) => {
   try {
     await leadlijst.ververs();
-    try { await wa.herbouwLidkaart(); } catch (e) {
-      console.warn('[brug] lidkaart na verversen (soft):', e?.message || e);
-    }
     const st = leadlijst.status();
     res.json({ ok: !st.laatste_fout, aantal: st.aantal, laatste_ophaal: st.laatste_ophaal, laatste_fout: st.laatste_fout });
   } catch (e) {
@@ -235,13 +249,14 @@ app.post('/leadlijst/ververs', auth, async (_req, res) => {
   }
 });
 
-// De LID-kaart nu opnieuw opbouwen, zonder te wachten op de volgende ronde.
-// Handig direct na een herstart of nadat er leads bijgekomen zijn. Geeft alleen
-// aantallen terug.
+// De opwarmronde nu starten, zonder te wachten op de volgende ronde. Dat is
+// GEEN volledige opbouw meer: alleen de zoomcalls van vandaag en morgen, hooguit
+// 40 vragen, drie seconden ertussen, met de wachttijden van de opzoeker. Loopt
+// in de achtergrond; het antwoord geeft de stand van dit moment (aantallen).
 app.post('/lidkaart/herbouw', auth, async (_req, res) => {
   try {
-    await wa.herbouwLidkaart();
-    res.json({ ok: true, lidkaart: wa.lidkaartStatus(), lid_kunde: wa.lidKunde() });
+    wa.warmOp();
+    res.json({ ok: true, gestart: true, lidkaart: wa.lidkaartStatus(), opzoekingen: wa.opzoekStatus(), lid_kunde: wa.lidKunde() });
   } catch (e) {
     console.error('[brug] lidkaart herbouwen faalde:', e?.message || e);
     res.status(500).json({ error: 'Herbouwen mislukt' });
@@ -268,6 +283,24 @@ app.get('/lid/probe', auth, async (req, res) => {
 });
 
 app.use((_req, res) => res.status(404).json({ error: 'Onbekende route' }));
+
+// ── FOUTEN DIE NIEMAND OPVING ──────────────────────────────────────────────
+// Na de afmelding van 17 november gooide whatsapp-web.js 'Execution context was
+// destroyed' in een handler waar niemand op wachtte; Node stopte het proces en
+// systemd startte het opnieuw met de dode sessie. Nu: vastleggen in /status
+// (laatste_fout) en beheerst herstellen. Zie lib/onverwacht.js.
+process.on('unhandledRejection', (e) => {
+  try { wa.onverwachteFout(e, 'unhandledRejection'); } catch (_) {}
+});
+process.on('uncaughtException', (e) => {
+  let actie = 'afsluiten';
+  try { actie = wa.onverwachteFout(e, 'uncaughtException'); } catch (_) {}
+  if (actie === 'afsluiten') {
+    // De staat van het proces is onbekend: netjes afsluiten, systemd start vers.
+    Promise.race([wa.stop(), new Promise((r) => setTimeout(r, 5000))])
+      .finally(() => process.exit(1));
+  }
+});
 
 leadlijst.start();
 wa.start();

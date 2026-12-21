@@ -169,21 +169,26 @@ test('bepaalNummer probeert de kaart vóór de contactoplossing', () => {
   assert.ok(kaart < contact, 'de kaart eerst, het opvragen als terugval');
 });
 
-test('de kaart wordt uit de leadlijst opgebouwd, niet uit binnenkomend verkeer', () => {
-  // Het privacy-argument: we vragen alleen naar nummers die we al mogen kennen.
+test('vooraf opzoeken gebeurt alleen voor de zoomcall-lijst, niet voor de hele leadlijst', () => {
+  // Het privacy-argument blijft: we vragen alleen naar nummers die we al mogen
+  // kennen. En sinds 21 december ook het zuinigheidsargument: de bulkopbouw
+  // over de hele leadlijst (bouwLidkaart) viel twee keer samen met een
+  // afmelding door WhatsApp. Vooraf alleen nog leadlijst.eerst().
   const bron = readFileSync(WA, 'utf8');
-  const i = bron.indexOf('async function bouwLidkaart');
-  const blok = bron.slice(i, i + 2200);
-  assert.match(blok, /leadlijst\.nummers\(\)/);
-  assert.match(blok, /koppelingenUitApi\(nummers\)/);
+  assert.doesNotMatch(bron, /async function bouwLidkaart|koppelingenUitApi/);
+  const i = bron.indexOf('async function warmOp');
+  const blok = bron.slice(i, i + 1600);
+  assert.match(blok, /leadlijst\.eerst\(\)/);
+  assert.match(blok, /opzoeker\.ronde\(eerst, \{ max: RONDE_MAX/);
+  assert.doesNotMatch(blok, /leadlijst\.nummers\(\)/);
 });
 
-test('het opbouw-log noemt aantallen en wegnamen, geen identiteiten', () => {
+test('het opwarm-log noemt aantallen, geen identiteiten', () => {
   const bron = readFileSync(WA, 'utf8');
-  const i = bron.indexOf('async function bouwLidkaart');
-  const blok = bron.slice(i, i + 2200);
+  const i = bron.indexOf('async function warmOp');
+  const blok = bron.slice(i, i + 1600);
   const logs = blok.match(/console\.\w+\([^)]*\)/g) || [];
-  assert.ok(logs.length >= 2, 'er hoort iets gelogd te worden');
+  assert.ok(logs.length >= 1, 'er hoort iets gelogd te worden');
   for (const l of logs) {
     const zonderTekst = l.replace(/'[^']*'/g, "''");
     assert.doesNotMatch(zonderTekst, /\bparen\[|\bnummers\[|\blid\b/, 'geen identiteit: ' + l);
@@ -222,10 +227,13 @@ test('de LID-kaart komt als aantallen in /status, niet als koppelingen', () => {
     'de vertaaltabel zelf blijft binnen de service');
 });
 
-test('de kaart loopt mee met de leadlijst en stopt bij stop()', () => {
+test('de opwarmronde wacht na ready, loopt mee met de leadlijst en stopt bij stop()', () => {
   const bron = readFileSync(WA, 'utf8');
-  assert.match(bron, /lidTimer = setInterval\(bouwLidkaart, cfg\.nummersIntervalMs\)/,
-    'een nieuwe lead heeft ook een koppeling nodig');
+  const p = bron.indexOf('function planOpwarmen');
+  const plan = bron.slice(p, p + 600);
+  assert.match(plan, /setTimeout\(/);
+  assert.match(plan, /START_WACHT_MS/, 'eerst een minuut niets na ready');
+  assert.match(plan, /setInterval\(warmOp, cfg\.nummersIntervalMs\)/);
   const i = bron.indexOf('async stop()');
-  assert.match(bron.slice(i, i + 300), /clearInterval\(lidTimer\)/);
+  assert.match(bron.slice(i, i + 300), /stopOpwarmen\(\)/);
 });

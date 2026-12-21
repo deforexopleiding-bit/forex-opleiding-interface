@@ -13,7 +13,10 @@
 import { maakHerverbinder } from './herverbinden.js';
 import { maakWachthond } from './wachthond.js';
 import { herkoppel as herkoppelKern } from './herkoppelen.js';
-import { rm } from 'node:fs/promises';
+import { maakOpzoeker, START_WACHT_MS, RONDE_MAX, GELUKT as OPZ_GELUKT, LEEG as OPZ_LEEG, FOUT as OPZ_FOUT } from './opzoeker.js';
+import { maakKaartbestand, standaardKaartPad } from './kaartbestand.js';
+import { maakSessieBeheer } from './sessie.js';
+import { beoordeelOnverwacht, korteMelding } from './onverwacht.js';
 import pkg from 'whatsapp-web.js';
 import qrcode from 'qrcode';
 import { normaliseerNummer, naarChatId } from './nummers.js';
@@ -31,6 +34,18 @@ import { createRequire } from 'node:module';
 const { Client, LocalAuth } = pkg;
 
 export function maakWhatsapp({ cfg, leadlijst, webhook }) {
+  // ── DE SESSIEMAP WORDT NOOIT GEWIST ─────────────────────────────────────
+  // whatsapp-web.js doet bij LOGOUT zelf `rm -rf` op de sessiemap
+  // (LocalAuth.logout), midden in een navigatie. Op 17 november bleef daarna
+  // een sessie achter waar elke start op vastliep. Vanaf nu: apart zetten via
+  // de sessiebeheerder, nooit wissen. Zie lib/sessie.js.
+  const sessie = maakSessieBeheer({ sessiePad: cfg.sessiePad, log: (...a) => console.warn(...a) });
+  class BewaarAuth extends LocalAuth {
+    async logout() {
+      try { await sessie.zetApart('LOGOUT'); } catch (_) { /* de herstart doet het alsnog */ }
+    }
+  }
+
   const staat = {
     // Deze brug ziet uitgaande berichten (message_create) én hun type. Het CRM
     // leest dit uit /status om te weten of het spraakberichten-blok echte
@@ -44,10 +59,17 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     qrDataUrl   : null,      // alleen gevuld zolang er nog niet gekoppeld is
     qrSindsIso  : null,
     laatsteFout : null,
+    // Sinds wanneer er GEEN verbinding is. Bij de start meteen gezet: een brug
+    // die nooit verbindt is ook 'niet verbonden', en dat moet na 30 minuten
+    // gemeld worden (cron-brug-waakhond en de gezondheidscontrole).
+    nietVerbondenSinds: new Date().toISOString(),
+    gestartOp   : new Date().toISOString(),
+    // De laatste afmelding: tijdstip en reden ('LOGOUT', 'CONFLICT', …).
+    laatsteAfmelding: null,
   };
 
   const client = new Client({
-    authStrategy: new LocalAuth({ dataPath: cfg.sessiePad }),
+    authStrategy: new BewaarAuth({ dataPath: cfg.sessiePad }),
     puppeteer: {
       headless: true,
       ...(cfg.chromiumPad ? { executablePath: cfg.chromiumPad } : {}),
@@ -106,8 +128,10 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   // is dat het filter nu de juiste vraag krijgt.
   //
   // De nummerkaart onthoudt welke jid bij welk nummer hoort, zodat versturen en
-  // historiek-ophalen dezelfde chat vinden. Alleen in geheugen: na een herstart
-  // is hij leeg en vult hij zich vanzelf weer bij het eerste bericht.
+  // historiek-ophalen dezelfde chat vinden. Deze kaart zelf leeft in geheugen;
+  // de LID-koppelingen gaan sinds 21 december ook naar schijf via de opzoeker
+  // (lib/opzoeker.js + lib/kaartbestand.js), zodat een herstart niet opnieuw
+  // honderden vragen stelt. Beide alleen voor nummers op de leadlijst.
   const nummerkaart = new Map();
 
   // ── De LID-kaart, opgebouwd uit de leadlijst ──────────────────────────────
@@ -116,7 +140,11 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   // de afzender is. Dat laatste vroeg ook iets op over mensen die géén lead
   // zijn; deze kant op wordt er niets gevraagd over wie niet op de lijst staat.
   const lidkaart = maakLidkaart();
-  let lidTimer = null;
+  // De opwarmronde: één keer START_WACHT_MS na 'ready', daarna in het ritme
+  // van de leadlijst. Zie warmOp().
+  let opwarmStart = null;
+  let opwarmTimer = null;
+  let opwarmBezig = false;
   // Welke van de twee wegen de koppelingen opleverde, en wat de scan zag.
   // Alleen een woord en aantallen.
   let kaartBron = null;
@@ -240,8 +268,8 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     return true;
   }
 
-  const WEGEN = ['getNumberId', 'getChatById', 'getChats', 'getMessageById', 'msg_getchat',
-                 'chat_contact', 'contact_data', 'msg_data'];
+  const WEGEN = ['lokaal_lid', 'lokaal_pn', 'getNumberId', 'getChatById', 'getChats', 'getMessageById',
+                 'msg_getchat', 'chat_contact', 'contact_data', 'msg_data'];
   const wegen = Object.fromEntries(WEGEN.map((w) => [w, { geprobeerd: 0, gelukt: 0, beschikbaar: null, statussen: {}, laatste_fout: null }]));
   const noteer = (weg, res) => {
     const t = wegen[weg];
@@ -323,26 +351,17 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
 
   // ── Wat we al weten, vragen we niet opnieuw ──────────────────────────────
   //
-  // De kaart wordt elke vijf minuten opnieuw opgebouwd en vroeg dan alle 32
-  // leadnummers opnieuw op: 6919 aanroepen van getNumberId op één dag voor 32
-  // nummers. Dat is geen oorzaak van het LID-probleem, maar het is wel duizenden
-  // vragen per dag aan WhatsApp over dezelfde nummers — en dat is precies het
-  // gedrag waar een gekoppeld apparaat op een dag voor afgeknepen wordt.
-  //
-  // Dezelfde regel als bij de landcode-zoeker: ALLEEN EEN ECHT ANTWOORD
-  // ONTHOUDEN. Een mislukking of een leeg resultaat gaat de cache NIET in — dan
-  // zou één slecht moment een lead voorgoed onvindbaar maken, en dat is de fout
-  // die we bij de landcode al eens gemaakt hebben.
-  //
-  // De cache leeft in geheugen en is dus leeg na een herstart. Een LID verandert
-  // niet, dus er is geen vervaltijd nodig; wél een bovengrens, zodat een
-  // groeiende leadlijst dit niet ongemerkt laat oplopen.
-  const LID_CACHE_MAX = 2000;
-  const lidCache = new Map();
+  // Dit stond hier als een cache die alleen een ECHT antwoord onthield. Dat
+  // maakte dat de ~17 leadnummers zonder resultaat elke vijf minuten opnieuw
+  // werden gevraagd — en de opbouwronde die dat deed viel twee keer op twee
+  // samen met een afmelding door WhatsApp (17 november). De regels staan nu op
+  // één plek, in lib/opzoeker.js: een echt antwoord blijft, een leeg antwoord
+  // pas na 24 uur opnieuw, een fout pas na 30 minuten en hooguit een paar keer
+  // per dag, en altijd minstens drie seconden tussen twee vragen.
 
-  async function lidViaNumberId(nummer) {
+  /** Weg A als uitkomst, zodat de opzoeker leeg en fout uit elkaar kan houden. */
+  async function lidViaNumberIdRes(nummer) {
     const chatId = naarChatId(nummer);
-    if (chatId && lidCache.has(chatId)) return lidCache.get(chatId);
     const res = await probeer({
       bestaat : kunde.api.getNumberId,
       invoerOk: !!chatId,
@@ -350,17 +369,114 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       bruikbaar: (v) => deelWid(v).server === 'lid',
     });
     noteer('getNumberId', res);
-    // Niet onthouden: geen resultaat en een fout zijn allebei tijdelijk-mogelijk.
-    if (res.status !== GELUKT) return null;
+    if (res.status !== GELUKT) return { res, jid: null };
     // De volledige serialisatie teruggeven, niet alleen de cijfers: die id
     // gebruiken we straks om de chat op te zoeken, en zelf iets heropbouwen is
     // precies waar het ophalen op stukliep.
     const w = res.waarde;
-    const uit = w?._serialized || (deelWid(w).user ? deelWid(w).user + '@' + deelWid(w).server : null);
-    // Alleen een echt antwoord de cache in.
-    if (uit && chatId && lidCache.size < LID_CACHE_MAX) lidCache.set(chatId, uit);
-    return uit;
+    const jid = w?._serialized || (deelWid(w).user ? deelWid(w).user + '@' + deelWid(w).server : null);
+    return { res, jid };
   }
+
+  async function lidViaNumberId(nummer) {
+    return (await lidViaNumberIdRes(nummer)).jid;
+  }
+
+  /**
+   * NUMMER → LID ZONDER NETWERK. WhatsApp Web houdt zelf een koppeltabel bij
+   * van wat het apparaat al gezien heeft; die lezen we eerst. Kost geen vraag
+   * aan de servers van WhatsApp.
+   */
+  async function lidLokaal(nummer) {
+    const chatId = naarChatId(nummer);
+    const res = await probeer({
+      bestaat : !!client.pupPage,
+      invoerOk: !!chatId,
+      haal    : () => client.pupPage.evaluate((id) => {
+        try {
+          const wid = window.require('WAWebWidFactory').createWid(id);
+          const lid = window.require('WAWebApiContact').getCurrentLid(wid);
+          return lid ? (lid._serialized || null) : null;
+        } catch (_) { return null; }
+      }, chatId),
+      bruikbaar: (v) => /@lid$/i.test(String(v)),
+    });
+    noteer('lokaal_lid', res);
+    return res.status === GELUKT ? String(res.waarde) : null;
+  }
+
+  /**
+   * LID → NUMMER ZONDER NETWERK, voor een binnenkomend bericht. Alleen de
+   * lokale koppeltabel; er gaat geen vraag naar WhatsApp over wie dit is.
+   * Wat eruit komt gaat meteen door het filter, en pas daarna wordt er iets
+   * mee gedaan.
+   */
+  async function nummerLokaal(lidJid) {
+    const res = await probeer({
+      bestaat : !!client.pupPage,
+      invoerOk: typeof lidJid === 'string' && /@lid$/i.test(lidJid),
+      haal    : () => client.pupPage.evaluate((id) => {
+        try {
+          const wid = window.require('WAWebWidFactory').createWid(id);
+          const pn = window.require('WAWebApiContact').getPhoneNumber(wid);
+          return pn ? (pn._serialized || null) : null;
+        } catch (_) { return null; }
+      }, lidJid),
+      bruikbaar: (v) => /@(c\.us|s\.whatsapp\.net)$/i.test(String(v)),
+    });
+    noteer('lokaal_pn', res);
+    return res.status === GELUKT ? normaliseerNummer(String(res.waarde)) : null;
+  }
+
+  /**
+   * DE ENIGE VRAAG DIE DE OPZOEKER STELT. Eerst lokaal, dan getNumberId.
+   * Weg B (getChatById) zit hier bewust NIET in: 3 op 72 gelukt, en mogelijk
+   * de aanleiding van de afmelding. Die blijft alleen in de probe voor één
+   * nummer.
+   */
+  async function vraagLid(nummer) {
+    if (!staat.verbonden) return { status: OPZ_FOUT };
+    await tastKundeAf();
+    try {
+      // Lokaal genoteerd? Eerst de landcode bepalen (zie lib/landcode.js).
+      const bruikbaar = (await internationaal(nummer)) || nummer;
+      if (!naarChatId(bruikbaar)) return { status: OPZ_LEEG };
+      const lokaal = await lidLokaal(bruikbaar);
+      if (lokaal) return { status: OPZ_GELUKT, jid: lokaal, bron: 'lokaal' };
+      const { res, jid } = await lidViaNumberIdRes(bruikbaar);
+      if (jid) return { status: OPZ_GELUKT, jid, bron: 'getNumberId' };
+      // Een uitzondering is een fout; niets of een @c.us-antwoord is leeg —
+      // het nummer heeft (nog) geen LID, en dan werkt de gewone vorm.
+      return { status: res.status === FOUT || res.status === BESTAAT_NIET ? OPZ_FOUT : OPZ_LEEG };
+    } catch (_) {
+      return { status: OPZ_FOUT };
+    }
+  }
+
+  // ── De kaart op schijf ───────────────────────────────────────────────────
+  const kaartbestand = maakKaartbestand({
+    pad: cfg.kaartPad || standaardKaartPad(cfg.sessiePad),
+    log: (...a) => console.warn(...a),
+  });
+  /** Wat er op schijf mag: alleen nummers die (nog) op de leadlijst staan. */
+  const kaartVoorBestand = () => {
+    const alles = opzoeker.alsBestand();
+    if (!(typeof leadlijst.geladen === 'function' && leadlijst.geladen())) return alles;
+    return Object.fromEntries(Object.entries(alles).filter(([n]) => leadlijst.mag(n)));
+  };
+  const opzoeker = maakOpzoeker({
+    vraag: vraagLid,
+    // Elke nieuwe koppeling telt mee in sleutel_opslag: de vorm waaronder we
+    // wegschrijven, naast sleutel_zoek (de vorm waaronder we zoeken).
+    bijGelukt: (nummer, jid) => {
+      if (/@lid$/i.test(String(jid)) && lidkaart.zet(nummer, jid)) tellers.sleutelOpslag(sleutelVorm(String(jid)));
+    },
+    bijWijziging: () => kaartbestand.planBewaring(kaartVoorBestand),
+  });
+  const kaartGeladen = kaartbestand.laad(opzoeker).then((n) => {
+    console.log('[brug] nummerkaart van schijf:', n, 'nummers');
+    return n;
+  }).catch(() => 0);
 
   /**
    * WEG B — client.getChatById(nummer + '@c.us') en dan chat.id uitlezen.
@@ -466,36 +582,6 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   /** De vormen onthouden. Alleen aanroepen ná leadlijst.mag(). */
   function bewaarBerichtvormen(vorm) {
     if (vorm && Object.keys(vorm).length) laatsteBerichtvormen = vorm;
-  }
-
-  /**
-   * De koppelingen voor de hele leadlijst, langs de wegen hierboven.
-   *
-   * De leadlijst blijft de grens: we lopen alleen de nummers af die er al op
-   * staan, en vragen niets op over wie er niet op staat.
-   */
-  async function koppelingenUitApi(nummers) {
-    await tastKundeAf();
-    const paren = [];
-    let bekeken = 0;
-    for (const nummer of (Array.isArray(nummers) ? nummers : [])) {
-      bekeken += 1;
-      try {
-        // Staat dit nummer lokaal genoteerd, dan eerst uitzoeken welk
-        // internationaal nummer WhatsApp kent. Zonder deze stap krijgt
-        // getNumberId een chatId van null en faalt hij — precies de zes leads
-        // die bij 21 van de 28 buiten de boot vielen.
-        const bruikbaar = (await internationaal(nummer)) || nummer;
-        const viaA = await lidViaNumberId(bruikbaar);
-        // De kaart wordt bevraagd met het nummer zoals het in het CRM staat,
-        // dus die kant blijft het ORIGINEEL. Alleen de vraag aan WhatsApp gaat
-        // met het internationale nummer.
-        if (viaA) { paren.push([nummer, viaA]); continue; }
-        const viaB = await lidViaChat(bruikbaar);
-        if (viaB) { paren.push([nummer, viaB]); continue; }
-      } catch (_) { /* volgende nummer; één lead mag de rest niet ophouden */ }
-    }
-    return { paren, bekeken };
   }
 
   // ── De gesprekkenlijst, één keer opgehaald ────────────────────────────────
@@ -653,47 +739,71 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     };
   }
 
-  /** De kaart opnieuw opbouwen. Fail-soft: een fout laat de vorige kaart staan. */
-
-  async function bouwLidkaart() {
-    if (!staat.verbonden) return;
+  /**
+   * DE OPWARMRONDE — klein, gespreid, en zonder getChatById.
+   *
+   * Hier stond bouwLidkaart(): bij elke start alle leadnummers in één keer
+   * opvragen (326 op 17 november, 501 op 21 december), langs getNumberId én
+   * getChatById, elke vijf minuten opnieuw voor wat niets opleverde. Twee keer
+   * op twee volgde binnen seconden een afmelding door WhatsApp.
+   *
+   * Nu: alleen de leads met een zoomcall vandaag en morgen (leadlijst.eerst()),
+   * hooguit RONDE_MAX vragen, drie seconden ertussen, en pas START_WACHT_MS na
+   * 'ready'. Al de rest wordt opgezocht op het moment dat er een bericht
+   * vertrekt of binnenkomt. Het werk groeit dus niet meer mee met de leadlijst.
+   */
+  async function warmOp() {
+    if (!staat.verbonden || opwarmBezig) return null;
+    opwarmBezig = true;
     try {
-      const nummers = typeof leadlijst.nummers === 'function' ? leadlijst.nummers() : [];
-      const uit = await koppelingenUitApi(nummers);
-
-      if (uit.paren.length > 0) {
-        const kaart = new Map(uit.paren);
-        // Eerst leegmaken: sleutel_opslag hoort de HUIDIGE kaart te beschrijven,
-        // niet de som van alle herbouwrondes sinds de start.
-        tellers.sleutelOpslagReset();
-        await lidkaart.bouw(nummers, async (n) => kaart.get(n) || null,
-          (vorm) => tellers.sleutelOpslag(vorm));
-        // Welke weg het deed staat in de tellers; hier alleen dát er een was.
-        kaartBron = Object.keys(wegen).filter((w) => wegen[w].gelukt > 0).join(' + ') || 'onbekend';
-      } else {
-        kaartBron = null;
+      await tastKundeAf();
+      await kaartGeladen;
+      const eerst = typeof leadlijst.eerst === 'function' ? leadlijst.eerst() : [];
+      const uit = await opzoeker.ronde(eerst, { max: RONDE_MAX, door: () => staat.verbonden });
+      kaartBron = Object.keys(wegen).filter((w) => wegen[w].gelukt > 0).join(' + ') || null;
+      laatsteScan = { bekeken: uit.bekeken, gevraagd: uit.gevraagd, koppelingen: lidkaart.status().koppelingen };
+      // Alleen aantallen. Nooit een nummer, nooit een LID.
+      if (uit.gevraagd > 0) {
+        console.log('[brug] opwarmronde:', uit.gevraagd, 'gevraagd ·', uit.gelukt, 'gekoppeld ·',
+          uit.overgeslagen, 'in wachttijd · van', uit.bekeken, 'zoomcall-nummers');
       }
-      laatsteScan = { bekeken: uit.bekeken, koppelingen: lidkaart.status().koppelingen };
-
-      // Alleen aantallen en wegnamen. Nooit een nummer, nooit een LID.
-      console.log('[brug] lidkaart:', lidkaart.status().koppelingen, 'van', uit.bekeken,
-        'nummers gekoppeld via', kaartBron || 'geen enkele weg');
-      for (const w of WEGEN) {
-        const t = wegen[w];
-        console.log('[brug] weg', w + ':', 'geprobeerd', t.geprobeerd, '· gelukt', t.gelukt,
-          '· beschikbaar', t.beschikbaar === null ? 'onbekend' : (t.beschikbaar ? 'ja' : 'nee'));
-      }
+      return uit;
     } catch (e) {
-      console.warn('[brug] lidkaart opbouwen faalde:', e?.message || e);
+      console.warn('[brug] opwarmronde faalde:', korteMelding(e));
+      return null;
+    } finally {
+      opwarmBezig = false;
     }
   }
 
+  function stopOpwarmen() {
+    if (opwarmStart) { clearTimeout(opwarmStart); opwarmStart = null; }
+    if (opwarmTimer) { clearInterval(opwarmTimer); opwarmTimer = null; }
+  }
 
+  function planOpwarmen() {
+    stopOpwarmen();
+    opwarmStart = setTimeout(() => {
+      opwarmStart = null;
+      warmOp();
+      opwarmTimer = setInterval(warmOp, cfg.nummersIntervalMs);
+      if (typeof opwarmTimer.unref === 'function') opwarmTimer.unref();
+    }, START_WACHT_MS);
+    if (typeof opwarmStart.unref === 'function') opwarmStart.unref();
+  }
 
   const isTelefoonJid = (jid) => typeof jid === 'string' && /@(c\.us|s\.whatsapp\.net)$/i.test(jid);
 
+  /**
+   * Een koppeling onthouden — ALLEEN voor een nummer op de leadlijst. Dit werd
+   * vroeger vóór het filter gevuld, ook voor privécontacten (alleen in geheugen,
+   * maar toch). Nu staat het filter er ook hier voor, want een LID-koppeling
+   * gaat sinds 21 december ook naar schijf.
+   */
   function onthoud(nummer, jid) {
-    if (nummer && jid) nummerkaart.set(nummer, jid);
+    if (!nummer || !jid || !leadlijst.mag(nummer)) return;
+    nummerkaart.set(nummer, jid);
+    if (/@lid$/i.test(String(jid))) opzoeker.onthoud(nummer, jid);
   }
 
   /**
@@ -730,6 +840,18 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       tellers.oplossing(uitKaart.via === 'basis' ? 'lidkaart_basis' : 'lidkaart', uitKaart.nummer);
       return uitKaart.nummer;
     }
+
+    // Dan de lokale koppeltabel van WhatsApp Web zelf: LID → nummer zonder
+    // netwerkvraag. Sinds er geen bulkopbouw meer is, is dit de gewone weg
+    // voor een LID dat nog niet in de kaart staat.
+    try {
+      const lokaal = await nummerLokaal(jid);
+      if (lokaal) {
+        onthoud(lokaal, jid);
+        tellers.oplossing('lokaal', lokaal);
+        return lokaal;
+      }
+    } catch (_) { /* terugval hieronder */ }
 
     // Terugval: vragen wie dit is.
     //
@@ -804,8 +926,30 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   //
   // De hartslag hangt zich later aan via zetMelder(), vandaar het haakje.
   let melder = null;
+  /** De client afbreken, met een grens: een vastgelopen browser mag niet blijven hangen. */
+  async function veiligAfbreken() {
+    stopOpwarmen();
+    await Promise.race([
+      Promise.resolve().then(() => client.destroy()).catch(() => {}),
+      new Promise((r) => { const t = setTimeout(r, 15000); if (t.unref) t.unref(); }),
+    ]);
+  }
+
+  /**
+   * Eén (her)start. Eerst de vorige browser weg (een mislukte initialize laat
+   * er een achter die de sessiemap op slot houdt), dan — als de sessie dood is
+   * — de sessiemap apart zetten zodat er een QR komt, en dan starten.
+   */
+  async function verbind() {
+    await veiligAfbreken();
+    const voor = await sessie.voorStart();
+    if (voor.apart) staat.laatsteFout = 'sessie was dood (' + voor.reden + ') — apart gezet, wacht op QR';
+    await client.initialize();
+  }
+
   const herverbinder = maakHerverbinder({
-    verbind : async () => { await client.initialize(); },
+    verbind,
+    bijMislukt: (e) => sessie.startMislukt(e),
     plan    : (ms, fn) => setTimeout(fn, ms),
     annuleer: (h) => clearTimeout(h),
     beeindig: (code) => process.exit(code),
@@ -826,7 +970,10 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       verbonden   : staat.verbonden,
       heeftQr     : !!staat.qrDataUrl,
       herverbinden: herverbinder.stand(),
-      laatsteActie: staat.laatsteActie,
+      // Zonder laatste actie (de client kwam nooit op) telt het startmoment.
+      // Hier zat het gat van 26 november: laatsteActie bleef leeg, de
+      // wachthond zag 'geen meting' en deed vijf weken lang niets.
+      laatsteActie: staat.laatsteActie || staat.gestartOp,
     }),
     porren  : (reden) => herverbinder.verbroken('wachthond: ' + reden),
     plan    : (ms, fn) => setTimeout(fn, ms),
@@ -840,7 +987,9 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     staat.qrDataUrl = null;      // gekoppeld; de QR is nergens meer goed voor
     staat.qrSindsIso = null;
     staat.laatsteFout = null;
+    staat.nietVerbondenSinds = null;
     herverbinder.gelukt();
+    sessie.gelukt();
     staat.nummer = normaliseerNummer(client.info?.wid?.user || client.info?.me?.user || '');
     raakAan();
     console.log('[brug] verbonden als', staat.nummer || '(nummer onbekend)');
@@ -849,27 +998,37 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     // poging gedaan was — precies het gegeven dat had moeten vertellen of de
     // functie überhaupt bestond vóór we hem gingen gebruiken.
     tastKundeAf();
-    // De LID-kaart hoort er te staan vóór het eerste bericht binnenkomt, en
-    // daarna mee te lopen met de leadlijst: een nieuwe lead heeft ook een
-    // koppeling nodig. Fail-soft — mislukt het, dan blijft de terugval per
-    // bericht gewoon werken.
-    bouwLidkaart();
-    if (!lidTimer) {
-      lidTimer = setInterval(bouwLidkaart, cfg.nummersIntervalMs);
-      if (typeof lidTimer.unref === 'function') lidTimer.unref();
-    }
+    // GEEN bulkopbouw meer bij het verbinden. Eerst een minuut niets, dan een
+    // kleine opwarmronde over de zoomcalls van vandaag en morgen. Al de rest
+    // wordt per bericht opgezocht. Zie warmOp().
+    planOpwarmen();
   });
 
   client.on('authenticated', () => { staat.laatsteFout = null; raakAan(); });
-  client.on('auth_failure', (m) => {
+  /** Een afmelding of verbroken verbinding vastleggen. Alleen tijd en reden. */
+  function noteerAfmelding(reden) {
+    const nu = new Date().toISOString();
     staat.verbonden = false;
+    if (!staat.nietVerbondenSinds) staat.nietVerbondenSinds = nu;
+    staat.laatsteAfmelding = { op: nu, reden: String(reden || 'onbekend').slice(0, 60) };
+    stopOpwarmen();
+  }
+
+  client.on('auth_failure', (m) => {
+    noteerAfmelding('auth_failure');
+    // De bewaarde sessie wordt niet meer geaccepteerd: apart zetten, QR.
+    sessie.markeerDood('auth_failure');
     staat.laatsteFout = 'authenticatie mislukt: ' + m;
     console.error('[brug] authenticatie mislukt — sessie mogelijk verlopen, scan opnieuw');
     if (melder) melder('verbinding_verbroken', { reden: 'auth_failure' });
     herverbinder.verbroken('auth_failure');
   });
   client.on('disconnected', (reden) => {
-    staat.verbonden = false;
+    noteerAfmelding(reden);
+    // LOGOUT = WhatsApp heeft dit apparaat afgemeld. Die sessie komt niet meer
+    // terug: niet opnieuw proberen te hervatten, maar apart zetten en een QR
+    // tonen (zie lib/sessie.js).
+    if (String(reden) === 'LOGOUT') sessie.markeerDood('LOGOUT');
     staat.laatsteFout = 'verbinding verbroken: ' + reden;
     console.warn('[brug] verbinding verbroken:', reden);
     // MELDEN OP HET MOMENT ZELF. Een verbroken verbinding is een gebeurtenis,
@@ -1047,8 +1206,35 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     }),
     /** De probe: wat levert elke variant op voor één bekend nummer? */
     lidProbe: probeerLid,
-    /** Handmatig opnieuw opbouwen, voor de /lidkaart-route. */
-    herbouwLidkaart: bouwLidkaart,
+    /**
+     * De opwarmronde nu, voor de routes /leadlijst/ververs en /lidkaart/herbouw.
+     * Niet awaiten in een route: met drie seconden tussen de vragen kan hij
+     * twee minuten duren.
+     */
+    warmOp,
+    /** De opzoeker: aantallen per uur, cache en negatieve cache. Nooit een nummer. */
+    opzoekStatus: () => ({ ...opzoeker.status(), bestand: kaartbestand.status() }),
+    /** De sessiebeheerder en de laatste afmelding. Alleen tijden en redenen. */
+    sessieStand: () => ({ ...sessie.stand(), laatste_afmelding: staat.laatsteAfmelding,
+      niet_verbonden_sinds: staat.nietVerbondenSinds }),
+    /**
+     * Een fout die niemand opving (unhandledRejection / uncaughtException).
+     * Geeft terug wat er gebeurt: 'herstel', 'negeer' of 'afsluiten'.
+     */
+    onverwachteFout(e, soort) {
+      const melding = korteMelding(e);
+      const actie = beoordeelOnverwacht({ melding, soort, verbonden: staat.verbonden });
+      staat.laatsteFout = 'onverwachte fout (' + soort + '): ' + melding;
+      console.error('[brug]', staat.laatsteFout, '→', actie);
+      if (actie === 'herstel') {
+        // Niet als afmelding boeken: de echte reden (bv. LOGOUT) staat daar al.
+        staat.verbonden = false;
+        if (!staat.nietVerbondenSinds) staat.nietVerbondenSinds = new Date().toISOString();
+        stopOpwarmen();
+        herverbinder.verbroken('onverwachte fout');
+      }
+      return actie;
+    },
     /** De hartslag hangt zich hier aan zodat de brug direct kan melden. */
     zetMelder(fn) { melder = typeof fn === 'function' ? fn : null; },
     /** Stand voor de hartslag: alleen tellers, geen persoonsdata. */
@@ -1078,7 +1264,10 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       return herkoppelKern({
         staat,
         afbreken: () => client.destroy(),
-        wis     : () => rm(cfg.sessiePad, { recursive: true, force: true }),
+        // NOOIT WISSEN: de sessiemap wordt apart gezet ('<map>.dood-<tijd>').
+        // De knop doet wat hij belooft — er komt een nieuwe QR — maar er valt
+        // altijd iets terug te zetten.
+        wis     : () => sessie.zetApart('handmatig herkoppelen'),
         // NIET awaiten tot het klaar is: initialize() loopt door tot de QR of
         // de verbinding er is, en dat kan tientallen seconden duren. De
         // aanroeper krijgt meteen antwoord en kijkt daarna op /status.
@@ -1096,13 +1285,28 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     },
     start() {
       console.log('[brug] WhatsApp-client starten…');
-      client.initialize().catch((e) => {
-        staat.laatsteFout = 'starten faalde: ' + (e?.message || e);
-        console.error('[brug]', staat.laatsteFout);
-      });
+      // EEN MISLUKTE START MAG NIET STIL BLIJVEN HANGEN. Hier stond alleen een
+      // logregel: zes herstarts tussen 26 november en 17 december eindigden op
+      // 'Waiting failed: 30000ms exceeded' en daarna gebeurde er niets meer.
+      // Nu telt de sessiebeheerder mee (twee keer op rij = dode sessie → QR)
+      // en neemt de herverbinder het over met oplopende wachttijd.
+      (async () => {
+        try {
+          await kaartGeladen;
+          const voor = await sessie.voorStart();
+          if (voor.apart) staat.laatsteFout = 'sessie was dood (' + voor.reden + ') — apart gezet, wacht op QR';
+          await client.initialize();
+        } catch (e) {
+          staat.laatsteFout = 'starten faalde: ' + korteMelding(e);
+          console.error('[brug]', staat.laatsteFout);
+          await sessie.startMislukt(e);
+          herverbinder.verbroken('starten faalde');
+        }
+      })();
     },
     async stop() {
-      if (lidTimer) { clearInterval(lidTimer); lidTimer = null; }
+      stopOpwarmen();
+      try { await kaartbestand.bewaarNu(kaartVoorBestand()); } catch (_) {}
       // Ook de wachthond: anders trekt hij tijdens het afsluiten nog aan de bel
       // en start hij een client die net netjes wordt neergelegd.
       wachthond.stop();
@@ -1120,6 +1324,16 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       // waar de draad in zit. chatIdVoor() pakt de jid die we bij dit nummer
       // gezien hebben, en valt anders terug op de gewone vorm.
       let chatId = chatIdVoor(nummer);
+      // Nog geen koppeling bekend? Dan NU dit ene nummer opzoeken — met de
+      // cache en de wachttijden van de opzoeker ervoor. Levert dat niets op,
+      // dan blijft de gewone @c.us-vorm staan.
+      const nv = normaliseerNummer(nummer);
+      if (nv && !nummerkaart.get(nv) && !lidkaart.lidVoorNummer(nv)) {
+        try {
+          const jid = await opzoeker.zoek(nv);
+          if (jid && /@lid$/i.test(jid)) chatId = jid;
+        } catch (_) { /* gewone vorm */ }
+      }
       if (!chatId) {
         // Zelfde regel als bij de lidkaart: kandidaten proberen, WhatsApp laten
         // beslissen, alleen bij precies één treffer accepteren. Zonder dit gooit
@@ -1169,6 +1383,10 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       if (!leadlijst.mag(nummer)) { const e = new Error('nummer staat niet op de leadlijst'); e.code = 'NIET_TOEGESTAAN'; throw e; }
       // ── De vormen waaronder dit gesprek kan staan ────────────────────────
       const n0 = normaliseerNummer(nummer);
+      // Per nummer, op het moment zelf: zie stuur().
+      if (n0 && !lidkaart.jidVoorNummer(n0) && !nummerkaart.get(n0)) {
+        try { await opzoeker.zoek(n0); } catch (_) { /* dan de gewone vorm */ }
+      }
       const viaKaart = lidkaart.jidVoorNummer(n0);
       const viaBericht = n0 ? nummerkaart.get(n0) : null;
       const gewoon = naarChatId(nummer);

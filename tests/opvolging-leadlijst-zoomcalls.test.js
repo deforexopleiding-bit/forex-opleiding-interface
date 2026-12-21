@@ -77,8 +77,9 @@ test('de leadlijst haalt óók de zoomcall-nummers op, binnen het venster', () =
 
 test('de vorm van het antwoord verandert niet: alleen cijferreeksen', () => {
   const bron = readFileSync('api/opvolging-whatsapp-nummers.js', 'utf8');
-  // Alleen lead_phone wordt opgehaald — geen namen, geen ids.
-  assert.match(bron, /\.select\('lead_phone'\)/);
+  // Alleen lead_phone (plus tijdstip en status, voor de volgorde van 'eerst')
+  // wordt opgehaald — geen namen, geen ids.
+  assert.match(bron, /\.select\('lead_phone, scheduled_at, status'\)/);
   assert.doesNotMatch(bron, /select\('lead_name/);
   // En hij blijft achter het gedeelde geheim zitten.
   assert.match(bron, /brugGeheimKlopt\(req\)/);
