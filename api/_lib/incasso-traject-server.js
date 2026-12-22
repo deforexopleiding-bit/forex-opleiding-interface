@@ -20,6 +20,9 @@ import {
   cijfersPerFase, vandaagBrussel, plusDagen, magActie,
 } from './incasso-traject.js';
 import { laadIncassoRijen, huidigeStatus, STATUS_LABEL } from './klant-incassostatus.js';
+import { bundelFactuur, regelingSamenvatting, stappenStand } from './incasso-klaarmaken.js';
+import { maakPlan, voerStapUit } from './incasso-klaarmaken-server.js';
+import { bouwIncassoMaandlijst } from '../incasso-maandlijst.js';
 
 export const CRM_PUBLIEK = (process.env.CRM_PUBLIC_URL || 'https://forex-opleiding-interface.vercel.app').replace(/\/+$/, '');
 const AFGESLOTEN_VENSTER_DAGEN = 60;
@@ -148,7 +151,7 @@ export async function laadSporen({ crm, lms }) {
 }
 
 async function laadKlantData(crm, ids) {
-  const leeg = { klanten: new Map(), deals: new Map(), regels: new Map(), facturen: new Map() };
+  const leeg = { klanten: new Map(), deals: new Map(), regels: new Map(), facturen: new Map(), subs: new Map(), subsGelezen: true };
   if (!ids.length) return leeg;
   const { data: klanten } = await crm.from('customers')
     .select('id, first_name, last_name, company_name, is_company, email, date_of_birth, ghl_contact_id, is_test').in('id', ids);
@@ -168,9 +171,18 @@ async function laadKlantData(crm, ids) {
       if (!leeg.regels.has(r.deal_id)) leeg.regels.set(r.deal_id, []);
       leeg.regels.get(r.deal_id).push(r);
     }
+    //  De abonnementen, voor de vinkjes als status. Niet gelezen = geen status (nooit "gestopt" zeggen).
+    const klantVan = new Map((deals || []).map((d) => [d.id, d.customer_id]));
+    const { data: subs, error: subFout } = await crm.from('subscriptions').select('id, deal_id, status, soort, description').in('deal_id', dealIds);
+    if (subFout) { leeg.subsGelezen = false; console.warn('[incasso-overzicht] abonnementen:', subFout.message); }
+    for (const s of subs || []) {
+      const cid = klantVan.get(s.deal_id);
+      if (!leeg.subs.has(cid)) leeg.subs.set(cid, []);
+      leeg.subs.get(cid).push(s);
+    }
   }
   const { data: facturen } = await crm.from('invoices')
-    .select('id, customer_id, invoice_number, status, amount_total, amount_paid, credited_amount, is_test').in('customer_id', ids);
+    .select('id, customer_id, invoice_number, status, amount_total, amount_paid, credited_amount, issue_date, is_test').in('customer_id', ids);
   for (const f of facturen || []) {
     if (!leeg.facturen.has(f.customer_id)) leeg.facturen.set(f.customer_id, []);
     leeg.facturen.get(f.customer_id).push(f);
@@ -209,6 +221,7 @@ export async function laadIncassoOverzicht(deps) {
   const data = await laadKlantData(crm, ids);
 
   const rijen = [];
+  const redenen = new Map();
   for (const cid of ids) {
     const klant = data.klanten.get(cid);
     if (!klant || klant.is_test) continue;
@@ -218,6 +231,7 @@ export async function laadIncassoOverzicht(deps) {
     // Een gesloten traject is beslist: een oud spoor zet hem niet terug in Nog te bepalen.
     if (!traject && !sporen.has(cid) && !['bij_incasso', 'incasso_regeling'].includes(status.status)) continue;
     const fase = faseVan({ traject, status: status.status });
+    redenen.set(cid, status.reden || null);
     const e = extra.get(cid) || {};
     const minderjarig = isMinderjarig(klant.date_of_birth, vandaag);
     rijen.push({
@@ -274,6 +288,29 @@ export async function laadIncassoOverzicht(deps) {
     });
   }
   for (const r of rijen) delete r.ghl_contact_id;
+
+  //  DE VINKJES ALS STATUS (22 dec 2026): afgeleid uit het CRM, niet aangeklikt.
+  //  Een incasso-regeling (abonnement) telt nooit als "loopt nog".
+  for (const r of rijen) {
+    if (!['doorgezet', 'bij_incasso'].includes(r.fase) || !data.subsGelezen) continue;
+    r.stappen = stappenStand({
+      checklist: r.checklist, bureauId: r.bureau_id, subs: data.subs.get(r.customer_id) || [], facturen: data.facturen.get(r.customer_id) || [],
+      statusReden: redenen.get(r.customer_id) || null, rest: r.geld.openstaand,
+    });
+    r.checklist_stand = { ...r.checklist_stand, af: r.stappen.af, dossierMag: r.stappen.dossierMag, open: CHECKLIST.filter((i) => r.stappen.items[i].stand !== 'klaar') };
+  }
+  //  DE REGELINGEN MET INCASSO (22 dec 2026): termijnen, ontvangen, achterstand.
+  if (rijen.some((r) => r.fase === 'regeling')) {
+    try {
+      const lijst = await (deps.maandlijst || bouwIncassoMaandlijst)(crm, { vandaag });
+      const per = new Map((lijst.klanten || []).map((k) => [k.customer_id, k]));
+      for (const r of rijen) {
+        if (r.fase !== 'regeling') continue;
+        const bureau = bundelFactuur({ checklist: r.checklist, statusReden: redenen.get(r.customer_id), facturen: data.facturen.get(r.customer_id) || [] });
+        r.regeling = regelingSamenvatting(per.get(r.customer_id), { vandaag, bureauBedrag: bureau ? Number(bureau.amount_total) : null });
+      }
+    } catch (e) { console.error('[incasso-overzicht] regelingen:', e?.message || e); }
+  }
 
   rijen.sort((a, b) => FASES.indexOf(a.fase) - FASES.indexOf(b.fase) || a.naam.localeCompare(b.naam, 'nl'));
 
@@ -551,7 +588,10 @@ export async function voerIncassoActieUit(deps, invoer = {}) {
             wijziging.bureau_id = b.id;
           }
           if (item === 'dossier_verstuurd') {
-            if (!checklistStand(lijst).dossierMag) return fout(409, 'eerst_de_rest', 'Vink eerst de andere stappen af.');
+            //  De eerste vier stappen komen uit het CRM (stappenStand), niet uit vinkjes.
+            const u = await maakPlan(deps, { customerId, fase, traject, statusReden: status.reden, minderjarig, nu });
+            const mag = u ? stappenStand({ checklist: lijst, bureauId: traject.bureau_id, subs: u.data.subs, facturen: u.data.facturen, statusReden: status.reden, rest: u.plan.geld.te_vorderen }).dossierMag : false;
+            if (!mag && !checklistStand(lijst).dossierMag) return fout(409, 'eerst_de_rest', 'Vink eerst de andere stappen af.');
             const bedrag = Number(invoer.bedrag);
             if (!(bedrag > 0)) return fout(400, 'bedrag', 'Geef het bedrag dat naar het bureau gaat.');
             Object.assign(wijziging, { overgedragen_bedrag: Math.round(bedrag * 100) / 100, overgedragen_op: datum, volgende_check: plusDagen(datum, OPVOLG_DAGEN) });
@@ -667,6 +707,23 @@ export async function voerIncassoActieUit(deps, invoer = {}) {
         if (als === 'betaald') await pipeline(deps, customerId, 'opgelost', 'Incasso-overzicht: betaald', door);
         if (als === 'oninbaar') await pipeline(deps, customerId, 'afschrijven', 'Incasso-overzicht: oninbaar', door);
         return goed(`Afgesloten: ${GESLOTEN_LABEL[als]}.`, { fase: 'afgesloten' });
+      }
+      // ── Maak klaar voor incasso (22 dec 2026) ─────────────────────────────
+      case 'klaar_plan': {
+        const u = await maakPlan(deps, { customerId, fase, traject, statusReden: status.reden, minderjarig, extraBetaald: invoer.extra_betaald, nu });
+        return goed('Het plan. Er is nog niets gewijzigd.', u.plan);
+      }
+      case 'klaar_stap':
+        return await voerStapUit(deps, {
+          customerId, fase, traject, statusReden: status.reden, minderjarig, stap: String(invoer.stap || ''),
+          extraBetaald: invoer.extra_betaald, bezwaarBekeken: invoer.bezwaar_bekeken, door, actorId, nu,
+        });
+      case 'klaar_dossier': {
+        if (!['doorgezet', 'bij_incasso', 'regeling'].includes(fase)) return fout(409, 'fase', 'Een dossier kan vanaf Doorgezet.');
+        const u = await deps.maakDossier({ customerId, traject, statusReden: status.reden, vandaag });
+        if (!u) return fout(404, 'klant_onbekend', 'Klant niet gevonden.');
+        if (traject) await bewaar(crm, traject.id, { logboek: metLog(traject, regel(`PDF-dossier gemaakt.${u.ontbreekt.length ? ` Ontbreekt: ${u.ontbreekt.join(', ')}.` : ''}`)) });
+        return goed(u.ontbreekt.length ? `Dossier gemaakt, maar dit ontbreekt: ${u.ontbreekt.join(', ')}.` : 'Dossier gemaakt.', u);
       }
       default:
         return fout(400, 'actie', 'Onbekende actie.');

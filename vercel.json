@@ -8,6 +8,7 @@
       "maxDuration": 300,
       "memory": 1024
     },
+    "api/lms-incasso.js": { "maxDuration": 60 },
     "api/cron-commissie-vrijgave.js": { "maxDuration": 300 },
     "api/cron-dunning-duwtje.js": { "maxDuration": 300 },
     "api/cron-dunning-engine.js": { "maxDuration": 300 },

@@ -1,0 +1,5 @@
+{
+  "_bron": "information_schema.columns op dfo-lms (absicpdidnoblirngiia), gemeten 22 dec 2026: het gebruiksbewijs in het incassodossier (incasso-dossier-bureau.js)",
+  "hlms_login": "id,student_id,auth_id,sessie_sleutel,apparaat_id,apparaat_omschrijving,ip,ip_prefix,land,regio,stad,user_agent,begonnen_op,laatst_gezien_op",
+  "hlms_les_voortgang": "auth_id,les_id,afgerond_op,geopend_op"
+}
