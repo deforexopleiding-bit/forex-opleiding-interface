@@ -30,6 +30,10 @@ import { checkRateLimit } from './_lib/rate-limit.js';
 // call_log-insert en kan die niet beïnvloeden.
 import { kiesTaakVoorCall, bouwCallPoging, telefoonStaart } from './_lib/opvolging-call-link.js';
 import { normaliseerLenient } from './_lib/phone-e164.js';
+// Bellen vanuit het LMS-bord (22 dec 2026): staat er een lms_dossier_id in meta,
+// dan komt het gesprek ook op de tijdlijn van dat dossier. Puur additief.
+import { lmsDossierUitMeta, gesprekDuur, bouwLmsGesprek, meldGesprekAanLms } from './_lib/lms-gesprek.js';
+import { getDfoLmsClient } from './_lib/dfo-lms-db.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LINES = new Set(['nl','be']);
@@ -155,7 +159,14 @@ export default async function handler(req, res) {
       durationSec:     duration_sec,
       callLogId:       data.id,
     });
-    return res.status(200).json({ ok: true, id: data.id, opvolging_poging: gekoppeld });
+    // Bellen vanuit het LMS-bord: na het CRM, nooit in plaats ervan. Zonder
+    // lms_dossier_id in meta gebeurt hier niets en is het antwoord als voorheen.
+    const lmsDossier = lmsDossierUitMeta(meta);
+    const lms = lmsDossier
+      ? await naarLmsDossier({ dossierId: lmsDossier, user, callLogId: data.id, outcomeHint: outcome_hint,
+          startedAt: started_at.toISOString(), endedAt: ended_at ? ended_at.toISOString() : null, meta, line })
+      : undefined;
+    return res.status(200).json({ ok: true, id: data.id, opvolging_poging: gekoppeld, ...(lms ? { lms } : {}) });
   } catch (e) {
     console.error('[softphone-call-log]', e?.message || e);
     return res.status(500).json({ error: 'Interne fout' });
@@ -226,5 +237,30 @@ async function koppelAanOpvolgtaak({ opvolgingTaakId, toNumber, startedAt, outco
   } catch (e) {
     console.warn('[softphone-call-log] opvolging-koppeling (soft):', e?.message || e);
     return null;
+  }
+}
+
+/**
+ * Bellen vanuit het LMS-bord (22 dec 2026): het gesprek op de tijdlijn van het
+ * dossier. Wie belde = de ingelogde CRM-gebruiker; het LMS controleert op zijn
+ * e-mailadres of hij administratie, hoofdmentor of admin is. Gooit nooit.
+ */
+async function naarLmsDossier({ dossierId, user, callLogId, outcomeHint, startedAt, endedAt, meta, line }) {
+  try {
+    let doorNaam = null;
+    const { data: prof } = await supabaseAdmin.from('profiles').select('full_name').eq('id', user.id).maybeSingle();
+    doorNaam = prof?.full_name || null;
+    const uitkomst = outcomeHint || null;
+    const gesprek = bouwLmsGesprek({
+      callLogId,
+      uitkomst,
+      duurSec: gesprekDuur({ startedAt, endedAt, opgenomenOp: meta?.opgenomen_op || null, uitkomst }),
+      lijn: line,
+      doorNaam: doorNaam ? String(doorNaam).split(/\s+/)[0] : null,
+    });
+    return await meldGesprekAanLms(getDfoLmsClient(), { dossierId, email: user.email, gesprek });
+  } catch (e) {
+    console.warn('[softphone-call-log] LMS-dossier (soft):', e?.message || e);
+    return { status: 'fout' };
   }
 }

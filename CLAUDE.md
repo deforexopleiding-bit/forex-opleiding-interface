@@ -444,6 +444,22 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   nachtelijke spiegel-sync en bij "Koppeling opnieuw controleren"; nooit op een mislukte lezing.
   Machine-route `api/lms-geannuleerde-studenten.js` (GET lijst voor "Alle geannuleerden verwijderen" + backfill;
   POST {actie:'verwijderd'} na een verwijdering in het LMS).
+- Bellen vanuit het LMS-bord (2026-12-22, Maxim) — knop "Bellen" naast het nummer in het dossierpaneel van
+  LMS › Administratie (en een belicoon op de kaart) opent het CRM-venster `/bel` (rewrite → `modules/bel/index.html`,
+  COOP `unsafe-none` op die route zodat het LMS-venster de band houdt; een regel NA de algemene headerregel).
+  Het LMS geeft ALLEEN `?dossier=<uuid>&t=<sleutel>`; het nummer staat nooit in de URL. `/api/lms-bel-context`
+  (CRM-login + softphonerecht zoals voys-sip-config) vraagt het LMS (`hlms_admin_bel_context_crm`, service role) of
+  de ingelogde e-mail administratie/hoofdmentor/admin is en geeft naam + nummer (LMS-student, anders onboarding,
+  anders customers.phone) + CRM-klant (`zoekKlant`). Bellen = de gewone softphone (klx-softphone.js: zelfde
+  Voys-lijnen en lijnkeuze per land) met source `lms.administratie` → call_log.customer_id = die klant (dus ook de
+  belpoging-koppeling zoals altijd) + `meta.lms_dossier_id`. `/api/softphone-call-log` zet daarna via
+  `api/_lib/lms-gesprek.js` → `hlms_admin_gesprek_crm` één notitie op de dossiertijdlijn ("Gebeld door Seppe, duur
+  02:14"; idempotent op call_log-id; geen fase/check). Niet opgenomen → het LMS STELT "Gebeld, geen gehoor" voor,
+  nooit automatisch. Automatisch bellen enkel bij een verse sleutel (<15 min, niet gebruikt): herlaad belt niet.
+  Het venster blijft open en wordt hergebruikt (postMessage `dfo-lms-bel` ↔ `dfo-crm-bel-ontvangen` /
+  `dfo-crm-gesprek`, origins in `modules/bel/bel-kern.js`); loopt er een gesprek, dan belt een volgende klik niet.
+  `/bel?test=1` = proefgesprek (eigen nummer typen, `meta.test`, NOOIT naar het LMS). Geen mail/WhatsApp.
+  LMS-migratie dfo-lms-prototype supabase/hlms_admin_bellen.sql (4 functies, geen tabel).
 - E-handtekening (2026-11-09, fase 1) — eigen DocuSign-vervanger: teamleden tekenen PDF's. MODS-item "E-handtekening"
   (Operatie, GEEN rollen, permKey `esign.view`; knoppen `esign.send`) = `views/esign-v2.js` (overzicht, opnieuw versturen,
   intrekken, downloads, audit-tijdlijn). Rechten ALLEEN super_admin (geen role_permissions; anderen per persoon via
