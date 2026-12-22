@@ -118,6 +118,7 @@ export function gebeurtenisRegel(g) {
     case 'uitnodiging_niet_nu': return 'Koos "Niet nu" bij de uitnodiging';
     case 'uitnodiging_geboekt': return d.bron === 'balk' ? 'Boekte via de sessiebalk' : 'Boekte via de uitnodiging';
     case 'balk_geklikt': return 'Klikte op de sessiebalk ("Plan in")';
+    case 'live_deelgenomen': return 'Deed live mee via het LMS' + (d.titel ? `: ${d.titel}` : '');
     default: return String(g?.soort || '');
   }
 }

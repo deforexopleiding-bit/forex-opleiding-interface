@@ -206,6 +206,9 @@
     wacht_op_klant: ['neutral', 'Wacht op klant'],
     afgehandeld:    ['ok',      'Afgehandeld'],
   };
+  // Een vraag uit de 7-daagse omgeving van het LMS (api/support-lms.js).
+  const uitMeekijken = (g) => /\/meekijken\//.test(String(g?.bron_url || ''));
+  const soortLabel = (g) => (uitMeekijken(g) ? '7-daagse' : g.soort === 'klant' ? 'student' : 'bezoeker');
   const ONDERWERP_LABEL = {
     lms: 'LMS', discord: 'Discord', traject: 'Traject', financieel: 'Financieel',
     informatie: 'Informatie', event: 'Event', inschrijving: 'Inschrijving',
@@ -374,7 +377,7 @@
          <div class="cell-sub">${esc(r.email || '')} · ${esc(r.kenmerk)}${r.geverifieerd ? ' · geverifieerd' : ''}</div>`,
         telMetBel(r, true),
         `${esc(ONDERWERP_LABEL[r.onderwerp] || r.onderwerp)}
-         <div class="cell-sub">${r.soort === 'klant' ? 'student' : 'bezoeker'}</div>`,
+         <div class="cell-sub">${esc(soortLabel(r))}</div>`,
         `${dtijd(r.laatste_bericht_op)}<div class="cell-sub">${geleden(r.laatste_bericht_op)} geleden</div>`,
         H.pill(pc, pl),
         r.toegewezen_naam ? esc(r.toegewezen_naam) : '<span style="color:var(--text-3)">—</span>',
@@ -703,7 +706,7 @@
           display:flex;align-items:center;gap:11px;flex-wrap:wrap">
           <div style="flex:1;min-width:150px">
             <div style="font-size:14.5px;font-weight:650;color:var(--text)">${esc(g.naam || 'Onbekend')}</div>
-            <div style="font-size:12px;color:var(--text-2)">${esc(ONDERWERP_LABEL[g.onderwerp] || g.onderwerp)} · ${esc(g.kenmerk)}</div>
+            <div style="font-size:12px;color:var(--text-2)">${esc(ONDERWERP_LABEL[g.onderwerp] || g.onderwerp)}${uitMeekijken(g) ? ' · 7-daagse' : ''} · ${esc(g.kenmerk)}</div>
           </div>
           ${aanwezigPil(g, false)}
           ${H.pill(pc, pl)}
