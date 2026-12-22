@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Bellen</title>
+<!-- Belvenster voor het LMS-bord (Maxim, 22 dec 2026) — bereikbaar via /bel (vercel.json-rewrite).
+     Het LMS (Administratie) opent dit venster met ALLEEN een dossier-id; deze pagina zoekt
+     naam + nummer op via /api/lms-bel-context, belt met de gewone softphone (klx-softphone.js,
+     zelfde Voys-lijnen en lijnkeuze per land) en het gesprek komt in call_log én op de
+     tijdlijn van het LMS-dossier. /bel?test=1 = proefgesprek zonder LMS. -->
+<script>
+  (function () { var t = 'dark'; try { var s = localStorage.getItem('agency-cc-theme'); if (s === 'light' || s === 'dark') t = s; else if (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) t = 'light'; } catch (e) {} document.documentElement.setAttribute('data-theme', t); })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/modules/shared/klx-softphone.css">
+<link rel="stylesheet" href="/modules/bel/bel.css?v=1">
+</head>
+<body>
+<main class="bel">
+  <header class="bel-kop">
+    <div>
+      <div class="bel-eyebrow">De Forex Opleiding · CRM</div>
+      <h1 id="belTitel">Bellen</h1>
+    </div>
+    <button type="button" class="bel-thema" id="belThema" aria-label="Wissel licht/donker"></button>
+  </header>
+
+  <p class="bel-proef" id="belProef" hidden>Proefgesprek: er gaat niets naar het LMS. Typ hieronder je eigen nummer en klik op Bellen.</p>
+
+  <section class="bel-kaart" id="belInfo" aria-live="polite">
+    <div class="bel-naam" id="belNaam">Laden…</div>
+    <div class="bel-sub" id="belSub"></div>
+  </section>
+
+  <section class="bel-melding" id="belMelding" role="alert" hidden></section>
+
+  <section class="bel-login" id="belLogin" hidden>
+    <p>Je bent niet ingelogd op het CRM. Log in (er opent een nieuw tabblad); dit venster gaat daarna vanzelf verder.</p>
+    <a class="bel-knop" href="/login.html" target="_blank" rel="noopener" id="belLoginKnop">Inloggen op het CRM</a>
+  </section>
+
+  <button type="button" class="bel-knop bel-geluid" id="belGeluid" hidden>Geluid aanzetten</button>
+
+  <div id="belSheetPlek" class="bel-sheet-plek"></div>
+
+  <section class="bel-na" id="belNa" role="status" hidden></section>
+
+  <p class="bel-voet">Laat dit venster open: een volgende klik op <b>Bellen</b> in het LMS gebruikt het opnieuw. Sluit het niet tijdens een gesprek.</p>
+</main>
+
+<script src="/modules/shared/supabase-client.js"></script>
+<script src="/modules/shared/agent-shared.js"></script>
+<script src="/modules/shared/sip.min.js"></script>
+<script src="/modules/shared/belvenster-kern.js?v=2"></script>
+<script src="/modules/shared/klx-softphone.js"></script>
+<script src="/modules/bel/bel-kern.js?v=1"></script>
+<script src="/modules/bel/bel.js?v=1"></script>
+</body>
+</html>

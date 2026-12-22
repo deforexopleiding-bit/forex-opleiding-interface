@@ -538,15 +538,28 @@
       const token = await (global.AuthShared?.getAccessToken?.() ?? Promise.resolve(null));
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = 'Bearer ' + token;
-      await fetch('/api/softphone-call-log', {
+      const r = await fetch('/api/softphone-call-log', {
         method:    'POST',
         headers,
         body:      JSON.stringify(body),
         keepalive: true,        // req afmaken tot 64KB na tab-close
       });
+      // Bellen vanuit het LMS-bord (22 dec 2026): het belvenster wil weten dat
+      // het gesprek gelogd is (en of het LMS-dossier het kreeg). Alleen een
+      // event; wie niet luistert merkt er niets van.
+      let antwoord = null;
+      try { antwoord = await r.json(); } catch (_) { /* geen json */ }
+      _meld('klx-softphone:gesprek-gelogd', { gelogd: !!r.ok, outcome: outcomeHint, started_at: body.started_at, ended_at: endedAt, meta: body.meta || null, antwoord });
     } catch (e) {
       console.warn('[klx-softphone] call-log POST fail (soft):', e?.message || e);
+      _meld('klx-softphone:gesprek-gelogd', { gelogd: false, outcome: outcomeHint, started_at: body.started_at, ended_at: endedAt, meta: body.meta || null, antwoord: null });
     }
+  }
+
+  // Een event op window voor pagina's die meekijken (het belvenster /bel).
+  // Nooit gooien: dit mag het bellen nooit raken.
+  function _meld(naam, detail) {
+    try { global.dispatchEvent(new CustomEvent(naam, { detail })); } catch (_) { /* geen CustomEvent */ }
   }
 
   function _resetCallLogDraft() {
@@ -686,7 +699,12 @@
         // Establishing→Established overgang wanneer stream al loopt.
         if (!state.audioEl.srcObject) {
           state.audioEl.srcObject = stream;
-          try { state.audioEl.play(); } catch (_) { /* autoplay policy */ }
+          try {
+            const p = state.audioEl.play();
+            // Autoplay geblokkeerd (bv. een venster dat zonder klik opende):
+            // de pagina kan een knop "Geluid aanzetten" tonen.
+            if (p && typeof p.catch === 'function') p.catch(() => _meld('klx-softphone:audio-geblokkeerd', {}));
+          } catch (_) { /* autoplay policy */ }
         }
         return true;
       };
@@ -730,6 +748,8 @@
           startCallTimer();
           renderSheet();
           state.callLogEstablished = true;   // #call-log-B: 'answered'-marker
+          // Het moment van opnemen, voor de gespreksduur in het LMS-dossier.
+          if (state.callLogDraft?.meta) state.callLogDraft.meta.opgenomen_op = new Date().toISOString();
         } else if (s === 'Terminated') {
           ringback.stop();
           _stopEarlyMediaPoll();
@@ -757,7 +777,10 @@
             opgenomen      : state.callLogEstablished === true,
             doorOns        : state.opgehangenDoorOns === true,
           });
-          if (!uitkomst.logboek) return;   // niets gebeurd, niets te loggen
+          if (!uitkomst.logboek) {   // niets gebeurd, niets te loggen
+            _meld('klx-softphone:gesprek-gelogd', { gelogd: false, outcome: null, niets_gebeurd: true });
+            return;
+          }
           _postCallLog(new Date().toISOString(), uitkomst.outcome);
         }
       });
@@ -779,6 +802,14 @@
         // __fuDial in followup-v2.js zet leadId in customerId-slot.
         _clLeadId = _ctxUuid;
       }
+      // Bellen vanuit het LMS-bord (22 dec 2026): /api/lms-bel-context zocht de
+      // CRM-klant op, dus dit is een echte customers.id → het gesprek staat bij
+      // die klant, zoals een gesprek vanuit het klantdossier.
+      if (_ctxUuid && _srcHint.startsWith('lms.')) {
+        _clCustomerId = _ctxUuid;
+      }
+      const _lmsDossierRaw = state.activeCustomer?.lmsDossierId || null;
+      const _lmsDossier = (_lmsDossierRaw && _CALL_LOG_UUID_RE.test(_lmsDossierRaw)) ? _lmsDossierRaw : null;
       // Fase 2 — optionele koppeling met een taak in de opvolgmodule. Twee
       // bronnen zodat beide belwegen werken: KlxSoftphone.call(nr, { opvolgingTaakId })
       // voor de rij-actie, en open({ ..., opvolgingTaakId }) voor het belvenster.
@@ -797,6 +828,9 @@
           source:             _srcHint || null,
           raw_context_id:     _ctxUuid,
           activeCustomerName: state.activeCustomer?.name || null,
+          // Alleen gezet vanuit /bel: het gesprek komt ook op de LMS-tijdlijn.
+          ...(_lmsDossier ? { lms_dossier_id: _lmsDossier } : {}),
+          ...(state.activeCustomer?.test === true ? { test: true } : {}),
         },
       };
 
@@ -836,6 +870,7 @@
         state.session = null;
         updateCallbarStatus('Afgebroken', 'er is niet gebeld');
         renderSheet();
+        _meld('klx-softphone:gesprek-gelogd', { gelogd: false, outcome: null, niets_gebeurd: true });
         return { ok: false, afgebroken_voor_invite: true };
       }
       state.armeren = null;
@@ -880,6 +915,7 @@
       state.session = null;
       global.AgentShared?.showToast?.(`${info.title}: ${info.hint}`, 'error');
       renderSheet();
+      _meld('klx-softphone:gesprek-mislukt', { kind: info.kind, title: info.title, hint: info.hint });
       return { ok: false, line, error: info.kind };
     }
   }

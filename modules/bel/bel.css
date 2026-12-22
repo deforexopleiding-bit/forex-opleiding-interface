@@ -1,0 +1,38 @@
+/* modules/bel/bel.css — belvenster voor het LMS-bord (22 dec 2026). Eigen tokens, licht + donker. */
+:root {
+  --bg: #f5f7fa; --kaart: #ffffff; --tekst: #0f172a; --zacht: #475569; --rand: #dbe2ea;
+  --ok-bg: #e7f6ef; --ok-tekst: #0b5d3b; --fout-bg: #fdecec; --fout-tekst: #8a1c1c;
+  --proef-bg: #fff6dd; --proef-tekst: #6b4e00; --knop: #0e7c6b; --knop-tekst: #ffffff;
+  --green: #0e7c6b; --red: #b42318;
+}
+:root[data-theme="dark"] {
+  --bg: #0b1220; --kaart: #121b2e; --tekst: #e6ebf2; --zacht: #9aa8bc; --rand: #24324a;
+  --ok-bg: #0f2e24; --ok-tekst: #8fe3be; --fout-bg: #3a1618; --fout-tekst: #ffb4b0;
+  --proef-bg: #33290d; --proef-tekst: #f4d58a; --knop: #14a08a; --knop-tekst: #04110e;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--tekst); font-family: 'Inter', system-ui, sans-serif; }
+.bel { max-width: 520px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.bel-kop { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.bel-eyebrow { font-size: 12px; color: var(--zacht); letter-spacing: .3px; }
+.bel-kop h1 { margin: 2px 0 0; font-size: 20px; }
+.bel-thema { border: 1px solid var(--rand); background: var(--kaart); color: var(--tekst); border-radius: 8px; width: 36px; height: 36px; cursor: pointer; font-size: 16px; }
+.bel-kaart { background: var(--kaart); border: 1px solid var(--rand); border-radius: 12px; padding: 12px 14px; }
+.bel-naam { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.bel-sub { margin-top: 4px; font-size: 13px; color: var(--zacht); overflow-wrap: anywhere; }
+.bel-melding, .bel-na, .bel-proef, .bel-login { border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 0; line-height: 1.45; }
+.bel-melding, .bel-na-fout { background: var(--fout-bg); color: var(--fout-tekst); }
+.bel-na-ok { background: var(--ok-bg); color: var(--ok-tekst); }
+.bel-na-stil { background: var(--kaart); color: var(--zacht); border: 1px solid var(--rand); }
+.bel-proef { background: var(--proef-bg); color: var(--proef-tekst); }
+.bel-login { background: var(--kaart); border: 1px solid var(--rand); }
+.bel-login p { margin: 0 0 10px; }
+.bel-knop { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 16px; border-radius: 10px; border: 0; background: var(--knop); color: var(--knop-tekst); font-weight: 600; font-size: 14px; text-decoration: none; cursor: pointer; }
+.bel-geluid { width: 100%; }
+[hidden] { display: none !important; }
+.bel-voet { font-size: 12px; color: var(--zacht); margin: 4px 0 0; }
+/* De softphone-sheet staat hier IN de pagina, niet zwevend rechtsonder. */
+.bel-sheet-plek .klx.klx-call-sheet { position: static; width: auto; max-width: none; animation: none; box-shadow: none; }
+.bel-sheet-plek .klx-call-sheet-close { display: none; }
+/* De zwevende belbalk is hier overbodig: de sheet toont ophangen en dempen zelf. */
+#klxSoftphoneCallbar { display: none !important; }
