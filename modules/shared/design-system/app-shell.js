@@ -157,6 +157,7 @@
     { g: 'Leren & Events',         id: 'checkin',          naam: 'Studentencheck-in', icon: I.chat,     color: 'emerald', roles: [], permKey: 'checkin.view', tabs: ['Overzicht', 'Inzichten', 'Payouts', 'Per mentor', 'Mails'] },
     { g: 'Leren & Events',         id: 'onboarding',       naam: 'Onboarding',        icon: I.route,    color: 'emerald', roles: SAMSM, permKey: 'onboarding.admin', tabs: ['Actief', 'Inbox', 'Archief', 'Herinneringen'] },
     { g: 'Leren & Events',         id: 'mentoren',         naam: 'Mentoren',          icon: I.grad,     color: 'violet',  roles: SAM,                  tabs: ['Commissies', 'Overzicht', 'Rapporten', 'Certificaten', 'Beoordelingen', 'Trajecten', 'Sync'] },
+    { g: 'Leren & Events',         id: 'leadpot',          naam: 'Leadpot',           icon: I.target,   color: 'violet',  roles: ['super_admin', 'manager'], permKey: 'leadpot.beheer', tabs: ['Links', 'Uitsluitlijst'] },
 
     { g: 'Groei',                  id: 'leads',            naam: 'Leads',             icon: I.target,   color: 'amber',   roles: SAMMK.concat('sales'),tabs: ['Actief', 'Gearchiveerd'] },
     // Trainingdrops (2026-10-23): de wekelijkse training-funnel van dfo-website
