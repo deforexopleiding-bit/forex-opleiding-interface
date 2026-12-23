@@ -6,8 +6,9 @@
 // is (DB-functie is_leadpot_mentor_scope). Zo ja, dan mag een lead-lezing
 // alleen de EIGEN leads tonen (eigenaar_id = uid).
 //
-// Dezelfde regel als in de RLS-policies (migratie a1): mentor zonder
-// super_admin/admin/manager/sales ziet alleen eigen leads; alle anderen alles.
+// Dezelfde regel als in de RLS-policies (migratie a1 = a1b, live): een mentor
+// ziet alleen eigen leads TENZIJ hij super_admin/admin/manager is. De salesrol
+// heft de scoping NIET op; mentor+sales blijft dus beperkt.
 //
 // FAIL-CLOSED: kan de rol niet bepaald worden (geen token, token-fout,
 // RPC-fout), dan beperken we naar de eigen uid in plaats van alles te tonen.
@@ -29,6 +30,83 @@ export const GEEN_EIGENAAR = '00000000-0000-0000-0000-000000000000';
 export function scopeFilterEigenaar({ uid, mentorScoped }) {
   if (!mentorScoped) return null;
   return uid || GEEN_EIGENAAR;
+}
+
+/**
+ * Weiger een heel endpoint voor een mentor-scope-gebruiker (ook mentor+sales).
+ * Voor team-schermen die een mentor NIET hoort te zien (de Opvolging-module /
+ * sales-daglijst, opvolging-rapport, -agenda, trial-overzicht): mentoren werken
+ * uitsluitend via "Mijn leadpot". Echte sales/beheer gaan gewoon door.
+ *
+ *   if (await weigerVoorMentor(req, res)) return;
+ *
+ * @returns {Promise<boolean>} true als er al een 403 is gestuurd (caller stopt).
+ */
+export async function weigerVoorMentor(req, res) {
+  const { mentorScoped } = await leadpotScope(req);
+  if (mentorScoped) {
+    res.status(403).json({ error: 'Niet beschikbaar voor mentoren; gebruik Mijn leadpot.' });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Eigendoms-check voor muterende endpoints die een lead-id van de client
+ * aannemen: een mentor-scope-gebruiker mag alleen zijn EIGEN lead muteren.
+ * Niet-mentoren gaan altijd door. 403 als de lead niet van de mentor is.
+ *
+ *   if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
+ *
+ * @returns {Promise<boolean>} true = toegestaan; false = er is al 4xx gestuurd.
+ */
+export async function eisLeadEigenaarschap(req, res, leadId) {
+  const { uid, mentorScoped } = await leadpotScope(req);
+  if (!mentorScoped) return true; // niet-mentor: ongemoeid
+  const id = String(leadId || '').trim();
+  if (!id) { res.status(400).json({ error: 'lead-id ontbreekt' }); return false; }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('leads').select('eigenaar_id').eq('id', id).maybeSingle();
+    if (error) { res.status(500).json({ error: 'Interne fout' }); return false; }
+    if (!data || data.eigenaar_id !== (uid || GEEN_EIGENAAR)) {
+      res.status(403).json({ error: 'Geen toegang tot deze lead' });
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error('[leadpot-scope] eisLeadEigenaarschap:', e?.message || e);
+    res.status(500).json({ error: 'Interne fout' });
+    return false;
+  }
+}
+
+/**
+ * Eigendoms-check op een opvolgtaak-id: de taak moet van de mentor zijn
+ * (opvolging_taken.eigenaar_id). Voor muterende taak-endpoints buiten de
+ * Opvolging-module. Niet-mentoren gaan altijd door.
+ *
+ *   if (!(await eisTaakEigenaarschap(req, res, taakId))) return;
+ */
+export async function eisTaakEigenaarschap(req, res, taakId) {
+  const { uid, mentorScoped } = await leadpotScope(req);
+  if (!mentorScoped) return true;
+  const id = String(taakId || '').trim();
+  if (!id) { res.status(400).json({ error: 'taak-id ontbreekt' }); return false; }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('opvolging_taken').select('eigenaar_id').eq('id', id).maybeSingle();
+    if (error) { res.status(500).json({ error: 'Interne fout' }); return false; }
+    if (!data || data.eigenaar_id !== (uid || GEEN_EIGENAAR)) {
+      res.status(403).json({ error: 'Geen toegang tot deze taak' });
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error('[leadpot-scope] eisTaakEigenaarschap:', e?.message || e);
+    res.status(500).json({ error: 'Interne fout' });
+    return false;
+  }
 }
 
 /**

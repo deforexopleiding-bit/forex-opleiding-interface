@@ -39,6 +39,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { verzetAfspraak, verzetBlokkade, mapGhlError as mapVerzetGhlError } from './_lib/verzet-afspraak.js';
 import { zelfdeLead, momentVan } from './_lib/opvolging-annulering.js';
 import { zetLieverZoom } from './opvolging-aanmelding-actie.js';
@@ -156,6 +157,7 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   if (req.method === 'GET' && (req.query || {}).eigen_dag != null) return await controleerEigenMoment(req, res);
   if (req.method === 'GET')  return await lees(req, res, supabase);

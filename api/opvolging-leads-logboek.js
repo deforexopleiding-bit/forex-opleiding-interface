@@ -7,7 +7,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
-import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
+import { leadpotScope, scopeFilterEigenaar, weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { leesLeadkaarten, leesTellingen } from './_lib/opvolging-leads-data.js';
 import { bouwLogboek } from './_lib/opvolging-leads-logboek.js';
 import { dagInZone, dagenTussen } from './_lib/opvolging-leads-pot.js';
@@ -25,6 +25,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.leads.view'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.leads.view)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const nuMs = Date.now();
   const vandaag = dagInZone(nuMs);

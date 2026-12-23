@@ -31,7 +31,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { alleenDaglijst, pogingenAlleenDaglijst, POGING_LIJST_EMBED } from './_lib/opvolging-lijst.js';
-import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
+import { leadpotScope, scopeFilterEigenaar, weigerVoorMentor } from './_lib/leadpot-scope.js';
 
 const DAG = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -78,6 +78,7 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   // LEADPOT-PRIVACY. Zie de kop van api/opvolging-taken.js: een kale mentor
   // ziet alleen daglijstkaarten van eigen leads. scoped() voegt het

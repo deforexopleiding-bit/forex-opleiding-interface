@@ -20,6 +20,7 @@ import { requirePermission } from './_lib/requirePermission.js';
 import {
   E164_RE, EMAIL_RE, leadVariabelen, waTemplatesVoorLead, verstuurWaTemplate, verstuurMail, LeadBerichtFout,
 } from './_lib/lead-bericht.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -52,6 +53,7 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       const leadId = String(req.query?.lead_id || '');
       if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ontbreekt of ongeldig' });
+      if (!(await eisLeadEigenaarschap(req, res, leadId))) return; // leadpot: alleen eigen lead
       const { lead, boekingslink } = await laadLead(leadId);
       if (!lead) return res.status(404).json({ error: 'Lead niet gevonden' });
       const vars = leadVariabelen(lead, { boekingslink });
@@ -73,6 +75,7 @@ export default async function handler(req, res) {
       const b = req.body && typeof req.body === 'object' ? req.body : {};
       const leadId = String(b.lead_id || '');
       if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ontbreekt of ongeldig' });
+      if (!(await eisLeadEigenaarschap(req, res, leadId))) return; // leadpot: alleen eigen lead
       const { lead, boekingslink } = await laadLead(leadId);
       if (!lead) return res.status(404).json({ error: 'Lead niet gevonden' });
 

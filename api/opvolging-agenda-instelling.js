@@ -13,6 +13,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { INSTELLING_KEY, leesInstelling, valideerInstelling } from './_lib/opvolging-agenda-doorsturen.js';
 import { actieveLijnen, leesTemplate, resolveAgendaLijn, templateGoedgekeurd, TEMPLATE_NAMEN } from './_lib/opvolging-meta.js';
 
@@ -53,6 +54,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.module.access'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   try {
     const rol = await rolVan(user.id);

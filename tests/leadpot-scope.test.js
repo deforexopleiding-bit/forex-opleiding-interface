@@ -42,6 +42,7 @@ mock.module('../api/_lib/requirePermission.js', {
 
 const scope = await import('../api/_lib/leadpot-scope.js');
 const contactSearch = (await import('../api/leadsonderhoud-contact-search.js')).default;
+const leadsVerwijder = (await import('../api/leads-verwijder.js')).default;
 
 const lees = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 
@@ -152,4 +153,136 @@ test('bedrading: de whitelist voor lead-updates laat eigenaar_id NIET meer als k
   // De harde whitelist bevat alleen status/notitie/id — eigenaar_id is er geen
   // key meer (de bestandskop noemt het wel, om uit te leggen waaróm het weg is).
   assert.match(wl, /ALLOWED_KEYS = new Set\(\['status', 'notitie', 'id'\]\)/);
+});
+
+// ── 5 · 403 VOOR MENTOREN OP TEAM-SCHERMEN (weigerVoorMentor) ───────────────
+// Mentoren (ook mentor+sales) mogen de Opvolging-module/sales-daglijst,
+// opvolging-rapport, -agenda en trial-overzicht NIET openen: 403, geen lege
+// lijst. Echte sales/beheer gaan door.
+test('weigerVoorMentor: mentor+sales → 403 en stop', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true };
+  authUser = { id: 'MENTOR' };
+  const res = fakeRes();
+  const gestopt = await scope.weigerVoorMentor({ headers: { authorization: 'Bearer tok' } }, res);
+  assert.equal(gestopt, true);
+  assert.equal(res._status, 403);
+});
+
+test('weigerVoorMentor: manager → geen 403, gaat door', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: false };
+  authUser = { id: 'MAXIM' };
+  const res = fakeRes();
+  const gestopt = await scope.weigerVoorMentor({ headers: { authorization: 'Bearer tok' } }, res);
+  assert.equal(gestopt, false);
+  assert.equal(res._status, 0, 'geen response gestuurd');
+});
+
+// ── 6 · OWNERSHIP OP MUTATIES (eisLeadEigenaarschap / eisTaakEigenaarschap) ──
+// Mentor+sales mag andermans lead/taak NIET wijzigen of verwijderen.
+function zaaiEigendom() {
+  db.reset({
+    leads: [
+      { id: 'L1', eigenaar_id: 'MENTOR' },
+      { id: 'L2', eigenaar_id: 'ANDER' },
+    ],
+    opvolging_taken: [
+      { id: 'T1', eigenaar_id: 'MENTOR' },
+      { id: 'T2', eigenaar_id: 'ANDER' },
+    ],
+  });
+}
+
+test('eisLeadEigenaarschap: mentor+sales mag EIGEN lead (L1) muteren', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiEigendom();
+  const res = fakeRes();
+  const ok = await scope.eisLeadEigenaarschap({ headers: { authorization: 'Bearer tok' } }, res, 'L1');
+  assert.equal(ok, true);
+  assert.equal(res._status, 0, 'geen 4xx');
+});
+
+test('eisLeadEigenaarschap: mentor+sales mag ANDERMANS lead (L2) NIET → 403', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiEigendom();
+  const res = fakeRes();
+  const ok = await scope.eisLeadEigenaarschap({ headers: { authorization: 'Bearer tok' } }, res, 'L2');
+  assert.equal(ok, false);
+  assert.equal(res._status, 403);
+});
+
+test('eisLeadEigenaarschap: onbekende lead → 403 (niet stilzwijgend toestaan)', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiEigendom();
+  const res = fakeRes();
+  const ok = await scope.eisLeadEigenaarschap({ headers: { authorization: 'Bearer tok' } }, res, 'BESTAAT-NIET');
+  assert.equal(ok, false);
+  assert.equal(res._status, 403);
+});
+
+test('eisLeadEigenaarschap: manager mag ELKE lead (geen scoping)', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: false }; authUser = { id: 'MAXIM' };
+  zaaiEigendom();
+  const res = fakeRes();
+  const ok = await scope.eisLeadEigenaarschap({ headers: { authorization: 'Bearer tok' } }, res, 'L2');
+  assert.equal(ok, true);
+  assert.equal(res._status, 0);
+});
+
+test('eisTaakEigenaarschap: mentor+sales eigen taak ja, andermans taak 403', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiEigendom();
+  const resEigen = fakeRes();
+  assert.equal(await scope.eisTaakEigenaarschap({ headers: { authorization: 'Bearer tok' } }, resEigen, 'T1'), true);
+  const resAnder = fakeRes();
+  assert.equal(await scope.eisTaakEigenaarschap({ headers: { authorization: 'Bearer tok' } }, resAnder, 'T2'), false);
+  assert.equal(resAnder._status, 403);
+});
+
+// ── 7 · ENDPOINT-NIVEAU: mentor+sales kan andermans lead NIET verwijderen ───
+// (Jeffrey's expliciete test.) UUID-ids want leads-verwijder valideert formaat.
+const UUID_EIGEN = '11111111-1111-4111-8111-111111111111';
+const UUID_ANDER = '22222222-2222-4222-8222-222222222222';
+function zaaiVerwijder() {
+  db.reset({
+    leads: [
+      { id: UUID_EIGEN, eigenaar_id: 'MENTOR', verwijderd_op: null },
+      { id: UUID_ANDER, eigenaar_id: 'ANDER',  verwijderd_op: null },
+    ],
+  });
+}
+const bearer = { authorization: 'Bearer tok' };
+
+test('leads-verwijder: mentor+sales mag ANDERMANS lead NIET verwijderen → 403, niets weg', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiVerwijder();
+  const res = fakeRes();
+  await leadsVerwijder({ method: 'POST', headers: bearer, body: { id: UUID_ANDER } }, res);
+  assert.equal(res._status, 403);
+  assert.equal(db.rows('leads').find((r) => r.id === UUID_ANDER).verwijderd_op, null, 'niet verwijderd');
+});
+
+test('leads-verwijder: bulk met één vreemde id → 403, EIGEN lead blijft ook staan (geen deel-delete)', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiVerwijder();
+  const res = fakeRes();
+  await leadsVerwijder({ method: 'POST', headers: bearer, body: { ids: [UUID_EIGEN, UUID_ANDER] } }, res);
+  assert.equal(res._status, 403);
+  assert.equal(db.rows('leads').find((r) => r.id === UUID_EIGEN).verwijderd_op, null, 'eigen lead ook niet weg');
+});
+
+test('leads-verwijder: mentor+sales mag EIGEN lead wél verwijderen → 200', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: true }; authUser = { id: 'MENTOR' };
+  zaaiVerwijder();
+  const res = fakeRes();
+  await leadsVerwijder({ method: 'POST', headers: bearer, body: { id: UUID_EIGEN } }, res);
+  assert.equal(res._status, 200);
+  assert.ok(db.rows('leads').find((r) => r.id === UUID_EIGEN).verwijderd_op, 'wel verwijderd');
+});
+
+test('leads-verwijder: manager mag andermans lead verwijderen (geen scoping) → 200', async () => {
+  rpcData = { ...rpcData, is_leadpot_mentor_scope: false }; authUser = { id: 'MAXIM' };
+  zaaiVerwijder();
+  const res = fakeRes();
+  await leadsVerwijder({ method: 'POST', headers: bearer, body: { id: UUID_ANDER } }, res);
+  assert.equal(res._status, 200);
 });

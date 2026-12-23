@@ -13,6 +13,7 @@
 
 import { createUserClient } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { brugFetch, brugFoutNaarHttp } from './_lib/whatsapp-brug-client.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
 
@@ -36,6 +37,7 @@ export default async function handler(req, res) {
   // terwijl het niets doet is erger dan geen scherm.
   const magSturen = await requirePermission(req, 'opvolging.whatsapp.sturen');
   if (!magSturen) return res.status(403).json({ error: 'Geen rechten (opvolging.whatsapp.sturen)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   const nummer = normaliseerNummer(b.nummer);

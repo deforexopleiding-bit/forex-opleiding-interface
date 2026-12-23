@@ -25,7 +25,7 @@ import { requirePermission } from './_lib/requirePermission.js';
 import { telPogingen } from './_lib/opvolging-poging-telling.js';
 import { haalWaRegelsVanaf, volledigeHistorie } from './_lib/opvolging-call-wa.js';
 import { alleenDaglijst } from './_lib/opvolging-lijst.js';
-import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
+import { leadpotScope, scopeFilterEigenaar, weigerVoorMentor } from './_lib/leadpot-scope.js';
 
 const isoDag = (d) => new Date(d).toISOString().slice(0, 10);
 
@@ -47,6 +47,8 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  // Mentoren horen niet in de team-daglijst; zij werken via "Mijn leadpot".
+  if (await weigerVoorMentor(req, res)) return;
 
   // LEADPOT-PRIVACY. Deze lijst is de dáglijst (geen leadpot), maar de kaarten
   // dragen lead-namen en -nummers. Een kale mentor (mentor zonder

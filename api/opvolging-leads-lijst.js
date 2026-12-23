@@ -14,6 +14,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import {
   TABEL_LIJSTEN, LIJST_STATUS_ACTIEF, LIJST_STATUS_GEARCHIVEERD, isLijstId, naamBezet, leesLijsten, tabelOntbreekt,
 } from './_lib/opvolging-leads-lijsten.js';
@@ -29,6 +30,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.leads.view'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.leads.view)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   const id = String(b.lijst_id || '');

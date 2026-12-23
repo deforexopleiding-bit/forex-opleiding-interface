@@ -17,6 +17,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { normalizeEmail, validateLeadForPromote, decidePromoteAction } from './_lib/leads-promote.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -33,6 +34,9 @@ export default async function handler(req, res) {
   const body = req.body || {};
   const id = body.id ? String(body.id).trim() : null;
   if (!id) return res.status(400).json({ error: 'id vereist' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead promoveren.
+  if (!(await eisLeadEigenaarschap(req, res, id))) return;
 
   try {
     // 1) Lead ophalen.

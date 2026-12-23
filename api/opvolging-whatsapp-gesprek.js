@@ -18,6 +18,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
 import { leesMetaGesprek } from './_lib/opvolging-meta.js';
 
@@ -34,6 +35,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.module.access'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const q = req.query || {};
   const taakId = q.taak_id ? String(q.taak_id) : null;

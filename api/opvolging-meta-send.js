@@ -17,6 +17,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { sendText, MetaNotConfiguredError } from './_lib/meta-whatsapp.js';
 import { logOutboundWa } from './_lib/wa-outbound-log.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
@@ -35,6 +36,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.whatsapp.sturen'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.whatsapp.sturen)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   const nummer = normaliseerNummer(b.nummer);

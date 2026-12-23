@@ -15,6 +15,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { periodeUitQuery, isOntbrekendeTabel } from './funnel-stats.js';
 import { leesLabStandPerEmail } from './_lib/lab-trial-stand.js';
 import { bouwOverzicht, bellijstCsv } from './_lib/trial-overzicht.js';
@@ -40,6 +41,8 @@ export default async function handler(req, res) {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return res.status(401).json({ error: 'Niet geauthenticeerd' });
   if (!(await requirePermission(req, 'leads.view'))) return res.status(403).json({ error: 'Geen rechten (leads.view)' });
+  // Trial-/Lab-overzicht is een teamscherm; mentoren werken via "Mijn leadpot".
+  if (await weigerVoorMentor(req, res)) return;
 
   const q = req.query || {};
   const periode = periodeUitQuery(q);

@@ -35,6 +35,7 @@ import { getClientIp } from './_lib/audit-customer.js';
 import {
   EMAIL_RE, normaliseerEmail, vindLeadAccount, verplaatsAccountEmail, bepaalSoort, toegangStatus,
 } from './_lib/lead-lms-account.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Handmatige actie, geen webhook: ruimer budget dan de 4,5 s default, zodat we
@@ -91,6 +92,9 @@ export default async function handler(req, res) {
   if (!UUID_RE.test(leadId)) {
     return res.status(400).json({ error: 'lead_id (uuid) is verplicht.' });
   }
+
+  // Leadpot: een mentor mag alleen zijn eigen lead inzien/mailen (GET + POST).
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
 
   try {
     const { data: lead, error: leadErr } = await supabaseAdmin

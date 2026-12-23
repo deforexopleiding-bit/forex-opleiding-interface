@@ -21,7 +21,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
-import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
+import { leadpotScope, scopeFilterEigenaar, weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { laadLeadsOverzicht } from './_lib/opvolging-leads-data.js';
 import { POTTEN } from './_lib/opvolging-leads-pot.js';
 import { isLijstId } from './_lib/opvolging-leads-lijsten.js';
@@ -38,6 +38,8 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.leads.view'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.leads.view)' });
   }
+  // Mentoren werken alleen via "Mijn leadpot", niet de team-pot "Leads bellen".
+  if (await weigerVoorMentor(req, res)) return;
 
   const q = req.query || {};
   const pot = String(q.pot || 'telling');

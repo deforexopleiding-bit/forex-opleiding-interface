@@ -23,6 +23,7 @@ import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { haalLijn, trajectSlugs, binnenVenster, vindLeadConv } from './_lib/leadsonderhoud-gesprekken.js';
 import { sendText, MetaNotConfiguredError } from './_lib/meta-whatsapp.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_BODY = 4096;
@@ -53,6 +54,9 @@ export default async function handler(req, res) {
   if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ontbreekt of ongeldig' });
   if (!tekst) return res.status(400).json({ error: 'Bericht is leeg' });
   if (tekst.length > MAX_BODY) return res.status(400).json({ error: 'Bericht te lang' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead antwoorden.
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
 
   try {
     const { data: lead, error: leadErr } = await supabaseAdmin

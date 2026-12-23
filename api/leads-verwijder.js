@@ -8,6 +8,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,6 +28,13 @@ export default async function handler(req, res) {
   const raw = Array.isArray(body.ids) ? body.ids : (body.id ? [body.id] : []);
   const ids = [...new Set(raw.map((x) => String(x).trim()).filter((x) => UUID_RE.test(x)))];
   if (!ids.length) return res.status(400).json({ error: 'geen geldige lead-id(s)' });
+
+  // Leadpot: een mentor mag alleen eigen leads verwijderen. Bij één vreemde id
+  // in de set: 403 op de hele bulk (helper stuurt de 403). Voor niet-mentoren is
+  // dit een no-op. (leads.delete is normaal admin-only, dus defense-in-depth.)
+  for (const leadId of ids) {
+    if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
+  }
 
   try {
     const { data, error } = await supabaseAdmin
