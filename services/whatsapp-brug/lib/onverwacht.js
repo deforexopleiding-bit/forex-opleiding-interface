@@ -20,10 +20,16 @@
 //                de staat van het proces onbekend; netjes afsluiten zodat
 //                systemd vers start.
 
+// Een time-out uit puppeteer of de bibliotheek. 'Waiting failed: 30000ms
+// exceeded' (de wachttijd in inject()) valt hier al onder; dit vangt ook de
+// varianten met een andere tekst.
+const TIJD = /TimeoutError|timed? ?out|exceeded/i;
+
 const BROWSERLAAG = /Execution context was destroyed|Target closed|Session closed|Protocol error|detached Frame|frame was detached|Connection closed|browser has disconnected|Waiting failed|auth timeout|ready timeout|Navigation|net::ERR_|TargetCloseError|ProtocolError/i;
 
 export function isBrowserFout(melding) {
-  return BROWSERLAAG.test(String(melding || ''));
+  const m = String(melding || '');
+  return BROWSERLAAG.test(m) || TIJD.test(m);
 }
 
 /**
@@ -31,10 +37,21 @@ export function isBrowserFout(melding) {
  * @param {string} p.melding     de foutmelding (bibliotheektekst)
  * @param {'unhandledRejection'|'uncaughtException'} p.soort
  * @param {boolean} p.verbonden
+ * @param {boolean} [p.koppelen]  loopt het koppelvenster (lib/koppelvenster.js)?
  * @returns {'herstel'|'negeer'|'afsluiten'}
  */
-export function beoordeelOnverwacht({ melding, soort, verbonden }) {
+export function beoordeelOnverwacht({ melding, soort, verbonden, koppelen = false }) {
   const browser = isBrowserFout(melding);
+  // ── TIJDENS HET KOPPELEN NOOIT HERSTELLEN ────────────────────────────────
+  // Zie lib/koppelvenster.js: na de scan herlaadt WhatsApp Web de pagina en
+  // kan inject() een time-out gooien terwijl het koppelen gewoon doorloopt.
+  // Een herstel deed dan destroy() midden in het koppelen.
+  if (koppelen) {
+    if (browser) return 'negeer';
+    // Een echte programmeerfout buiten de browserlaag blijft afsluiten: dan is
+    // de staat van het proces onbekend, koppelen of niet.
+    return soort === 'uncaughtException' ? 'afsluiten' : 'negeer';
+  }
   if (browser) return verbonden ? 'negeer' : 'herstel';
   if (soort === 'uncaughtException') return 'afsluiten';
   // Een losgeslagen belofte buiten de browserlaag: loggen. Het proces leeft

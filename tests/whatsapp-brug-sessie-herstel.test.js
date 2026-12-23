@@ -101,14 +101,18 @@ test('een gelukte verbinding wist de telling', async () => {
   assert.equal(s.stand().dood, null);
 });
 
-test('LOGOUT: de bibliotheek wist de map niet meer, wij zetten hem apart', () => {
+test('LOGOUT: de bibliotheek wist de map niet meer; apart zetten gebeurt pas als de browser dicht is', () => {
   const bron = lees('services/whatsapp-brug/lib/whatsapp.js');
   // LocalAuth.logout() doet rm -rf op de sessiemap. Onze subklasse vervangt dat.
+  // Sinds 23 december hernoemt hij de map ook NIET meer terwijl Chromium er
+  // nog in draait (zie tests/whatsapp-brug-koppelen.test.js): hij markeert de
+  // sessie als dood, en verbind() zet hem apart ná het sluiten van de browser.
   assert.match(bron, /class BewaarAuth extends LocalAuth/);
   const i = bron.indexOf('class BewaarAuth');
   const blok = bron.slice(i, bron.indexOf('\n  }\n', i) + 4);
   assert.match(blok, /async logout\(\)/);
-  assert.match(blok, /sessie\.zetApart\(/);
+  assert.doesNotMatch(blok, /zetApart\(/);
+  assert.match(blok, /sessie\.markeerDood\('LOGOUT'\)/);
   assert.match(bron, /authStrategy:\s*new BewaarAuth\(/);
   // Nergens in de brug nog een rm/rmSync/unlink op de sessie.
   for (const f of ['lib/whatsapp.js', 'lib/sessie.js', 'server.js']) {
@@ -155,7 +159,9 @@ test('een mislukte EERSTE start gaat ook naar de herverbinder (vroeger: niets me
   assert.ok(j > i, 'start() roept de herverbinder aan bij een mislukte start');
   const blok = bron.slice(i, j + 40);
   assert.match(blok, /sessie\.startMislukt\(/);
-  assert.match(blok, /herverbinder\.verbroken\('starten faalde'\)/);
+  // Via herstelTenzijKoppelen: kwam er al een QR en wordt er gescand, dan
+  // wacht de herstel tot het koppelvenster dicht is (lib/koppelvenster.js).
+  assert.match(blok, /herstelTenzijKoppelen\('starten faalde'\)/);
 });
 
 // ── de crash na LOGOUT ─────────────────────────────────────────────────────

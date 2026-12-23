@@ -91,6 +91,13 @@ app.get('/status', auth, (_req, res) => {
     niet_verbonden_sinds: wa.staat.nietVerbondenSinds || null,
     laatste_afmelding: wa.staat.laatsteAfmelding || null,
     sessie         : wa.sessieStand(),
+    // Loopt er een koppeling (eerste QR tot ready, max 10 min)? Zolang dat zo
+    // is breekt niemand de browser af. Zie lib/koppelvenster.js.
+    koppelen       : wa.koppelStand(),
+    // 'Wat er gebeurde': de laatste 60 gebeurtenissen, oudste eerst. Alleen
+    // tijd, soort en een korte reden — nooit een nummer of tekst. Het CRM toont
+    // dit in het venster WhatsApp-brug. Zie lib/logboek.js.
+    logboek        : wa.logboek(),
     // Hoeveel vragen we WhatsApp stelden, per uur (gelukt/leeg/fout), en hoe
     // groot de (negatieve) cache is. Alleen aantallen; zie lib/opzoeker.js.
     opzoekingen    : wa.opzoekStatus(),
@@ -297,11 +304,15 @@ process.on('uncaughtException', (e) => {
   try { actie = wa.onverwachteFout(e, 'uncaughtException'); } catch (_) {}
   if (actie === 'afsluiten') {
     // De staat van het proces is onbekend: netjes afsluiten, systemd start vers.
-    Promise.race([wa.stop(), new Promise((r) => setTimeout(r, 5000))])
+    Promise.race([wa.stop('uncaughtException buiten de browser'), new Promise((r) => setTimeout(r, 5000))])
       .finally(() => process.exit(1));
   }
 });
 
+// Het begin van een proces in het logboek: zo is na een herstart te zien dát
+// er herstart werd, en uit de regel ervoor (proces_stop met reden, of niets)
+// waaróm. Niets ervoor = het proces werd hard gestopt (kill -9, OOM, reboot).
+wa.noteer('proces_start', 'pid ' + process.pid);
 leadlijst.start();
 wa.start();
 hartslag.start();
@@ -319,7 +330,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) {
     console.log('[brug]', sig, 'ontvangen — afsluiten');
     leadlijst.stop();
     server.close();
-    await wa.stop();
+    // SIGTERM = systemd (systemctl restart/stop, of een pakketupdate die de
+    // service herstart). Zo staat in het logboek wie het proces stopte.
+    await wa.stop(sig + ' ontvangen');
     process.exit(0);
   });
 }

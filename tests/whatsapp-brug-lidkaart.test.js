@@ -234,6 +234,6 @@ test('de opwarmronde wacht na ready, loopt mee met de leadlijst en stopt bij sto
   assert.match(plan, /setTimeout\(/);
   assert.match(plan, /START_WACHT_MS/, 'eerst een minuut niets na ready');
   assert.match(plan, /setInterval\(warmOp, cfg\.nummersIntervalMs\)/);
-  const i = bron.indexOf('async stop()');
+  const i = bron.indexOf('async stop(');
   assert.match(bron.slice(i, i + 300), /stopOpwarmen\(\)/);
 });

@@ -17,6 +17,8 @@ import { maakOpzoeker, START_WACHT_MS, RONDE_MAX, GELUKT as OPZ_GELUKT, LEEG as 
 import { maakKaartbestand, standaardKaartPad } from './kaartbestand.js';
 import { maakSessieBeheer } from './sessie.js';
 import { beoordeelOnverwacht, korteMelding } from './onverwacht.js';
+import { maakLogboek, standaardLogboekPad } from './logboek.js';
+import { maakKoppelvenster } from './koppelvenster.js';
 import pkg from 'whatsapp-web.js';
 import qrcode from 'qrcode';
 import { normaliseerNummer, naarChatId } from './nummers.js';
@@ -39,10 +41,39 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   // (LocalAuth.logout), midden in een navigatie. Op 17 november bleef daarna
   // een sessie achter waar elke start op vastliep. Vanaf nu: apart zetten via
   // de sessiebeheerder, nooit wissen. Zie lib/sessie.js.
-  const sessie = maakSessieBeheer({ sessiePad: cfg.sessiePad, log: (...a) => console.warn(...a) });
+  //
+  // ── WAT ER GEBEURDE ─────────────────────────────────────────────────────
+  // Het logboek (lib/logboek.js): de laatste 60 gebeurtenissen, alleen tijd,
+  // soort en een korte reden. Gaat mee in /status en staat in het CRM-venster.
+  const logboek = maakLogboek({ pad: cfg.logboekPad || standaardLogboekPad(cfg.sessiePad) });
+  logboek.laad();
+  const boek = (soort, reden) => { try { logboek.voeg(soort, reden); } catch (_) { /* nooit de brug breken */ } };
+
+  const sessie = maakSessieBeheer({
+    sessiePad: cfg.sessiePad,
+    log: (...a) => console.warn(...a),
+    bijApart: (reden, naar) => boek('sessie_apart', reden + ' → ' + naar),
+  });
+
+  // ── EEN AFMELDING: EERST DE BROWSER DICHT, DAN APART ZETTEN, DAN STARTEN ──
+  // Na een LOGOUT roept whatsapp-web.js (src/Client.js ±550, framenavigated)
+  // authStrategy.logout() aan, dan beforeBrowserInitialized() — dat maakt een
+  // nieuwe, lege sessiemap — en dan opnieuw inject() IN DEZELFDE BROWSER. Tot
+  // #2008 hernoemde logout() hier de sessiemap terwijl Chromium er nog in
+  // draaide: de nieuwe QR kwam dan uit een browser die verder schreef in de
+  // '.dood-'-map, en een scan daarvan kwam bij de volgende start niet terug.
+  //
+  // Nu doet logout() NIETS met de map. De 'disconnected'-handler zet
+  // `afmeldingLoopt`; zolang dat staat wordt een QR uit die oude browser niet
+  // getoond (hij is over enkele seconden weg). De herverbinder doet daarna
+  // verbind(): browser dicht → sessie.voorStart() zet de map apart (hij is als
+  // dood gemarkeerd) → verse browser met een lege map → QR.
+  let afmeldingLoopt = false;
   class BewaarAuth extends LocalAuth {
     async logout() {
-      try { await sessie.zetApart('LOGOUT'); } catch (_) { /* de herstart doet het alsnog */ }
+      afmeldingLoopt = true;
+      sessie.markeerDood('LOGOUT');
+      boek('afmelding', 'map blijft staan tot de browser dicht is');
     }
   }
 
@@ -70,6 +101,10 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
 
   const client = new Client({
     authStrategy: new BewaarAuth({ dataPath: cfg.sessiePad }),
+    // Standaard 30 s in de bibliotheek. Die grens geldt ook voor de wachttijd
+    // ná een scan (inject() wacht tot het koppelen voorbij is); zie
+    // lib/koppelvenster.js en BRUG_AUTH_TIMEOUT_MS in lib/config.js.
+    authTimeoutMs: cfg.authTimeoutMs,
     puppeteer: {
       headless: true,
       ...(cfg.chromiumPad ? { executablePath: cfg.chromiumPad } : {}),
@@ -907,7 +942,47 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     return naarChatId(nummer);
   }
 
+  // ── HET KOPPELVENSTER ───────────────────────────────────────────────────
+  // Van de eerste QR tot 'ready', een 'disconnected' of 'auth_failure', met een
+  // grens van tien minuten. Daarbinnen breekt niemand de browser af. Zie
+  // lib/koppelvenster.js voor wat er op 21 december misging.
+  const koppelvenster = maakKoppelvenster({
+    bijVerlopen: ({ actie, reden }) => {
+      boek('koppelen_verlopen', reden + ' → ' + actie);
+      if (actie === 'herstel' && !staat.verbonden) herverbinder.verbroken('koppelen: ' + reden);
+    },
+  });
+  const sluitKoppelvenster = (reden) => {
+    const s = koppelvenster.sluit(reden);
+    if (s) boek('koppelen_dicht', s.reden + ' na ' + s.duur_s + ' s');
+  };
+
+  /**
+   * Herstellen, tenzij er gekoppeld wordt. Voor de 'zachte' aanleidingen: een
+   * mislukte (her)start of een losgeslagen fout. Een echte verbreking
+   * (disconnected, auth_failure) gaat altijd rechtstreeks naar de herverbinder.
+   */
+  function herstelTenzijKoppelen(reden) {
+    if (koppelvenster.loopt()) {
+      koppelvenster.onderdruk();
+      boek('herstel_uitgesteld', String(reden || 'onbekend') + ' — koppelen loopt');
+      return false;
+    }
+    herverbinder.verbroken(reden);
+    return true;
+  }
+
   client.on('qr', async (qr) => {
+    // Een QR uit de browser die na een LOGOUT nog even doorloopt: niet tonen.
+    // Over enkele seconden gaat die browser dicht en komt er een verse.
+    if (afmeldingLoopt) {
+      staat.qrDataUrl = null;
+      staat.qrSindsIso = null;
+      boek('qr_genegeerd', 'oude browser na afmelding');
+      return;
+    }
+    if (koppelvenster.open()) boek('koppelen_open', 'eerste QR');
+    boek('qr');
     try {
       staat.qrDataUrl = await qrcode.toDataURL(qr, { margin: 1, width: 320 });
       staat.qrSindsIso = new Date().toISOString();
@@ -933,6 +1008,16 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
       Promise.resolve().then(() => client.destroy()).catch(() => {}),
       new Promise((r) => { const t = setTimeout(r, 15000); if (t.unref) t.unref(); }),
     ]);
+    naAfbreken();
+  }
+
+  /** De browser is dicht: zijn QR is niet meer te scannen, en een nieuwe start begint vers. */
+  function naAfbreken() {
+    staat.qrDataUrl = null;
+    staat.qrSindsIso = null;
+    sluitKoppelvenster('browser dicht');
+    afmeldingLoopt = false;
+    boek('browser_dicht');
   }
 
   /**
@@ -944,15 +1029,25 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     await veiligAfbreken();
     const voor = await sessie.voorStart();
     if (voor.apart) staat.laatsteFout = 'sessie was dood (' + voor.reden + ') — apart gezet, wacht op QR';
+    boek('client_start', voor.apart ? 'verse sessie' : 'herverbinden');
     await client.initialize();
   }
 
   const herverbinder = maakHerverbinder({
     verbind,
     bijMislukt: (e) => sessie.startMislukt(e),
+    bijStap : (soort, reden) => boek(soort, reden),
+    // Een poging mag niet eerder afgebroken worden dan de bibliotheek zelf
+    // opgeeft (authTimeoutMs), anders breekt de herverbinder een start af die
+    // nog gewoon aan het laden is.
+    tijdslimietMs: Math.max(90000, cfg.authTimeoutMs + 60000),
     plan    : (ms, fn) => setTimeout(fn, ms),
     annuleer: (h) => clearTimeout(h),
-    beeindig: (code) => process.exit(code),
+    beeindig: (code) => {
+      boek('proces_stop', 'herverbinder gaf op (exit ' + code + ')');
+      logboek.bewaarNu();
+      process.exit(code);
+    },
     meld    : (soort, data) => { try { if (melder) melder(soort, data); } catch (_) {} },
     log     : (...a) => console.warn(...a),
   });
@@ -969,13 +1064,14 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     stand: () => ({
       verbonden   : staat.verbonden,
       heeftQr     : !!staat.qrDataUrl,
+      koppelen    : koppelvenster.loopt(),
       herverbinden: herverbinder.stand(),
       // Zonder laatste actie (de client kwam nooit op) telt het startmoment.
       // Hier zat het gat van 26 november: laatsteActie bleef leeg, de
       // wachthond zag 'geen meting' en deed vijf weken lang niets.
       laatsteActie: staat.laatsteActie || staat.gestartOp,
     }),
-    porren  : (reden) => herverbinder.verbroken('wachthond: ' + reden),
+    porren  : (reden) => { boek('wachthond_por', reden); herverbinder.verbroken('wachthond: ' + reden); },
     plan    : (ms, fn) => setTimeout(fn, ms),
     annuleer: (h) => clearTimeout(h),
     log     : (...a) => console.warn(...a),
@@ -983,6 +1079,9 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   wachthond.start();
 
   client.on('ready', () => {
+    boek('ready');
+    sluitKoppelvenster('ready');
+    afmeldingLoopt = false;
     staat.verbonden = true;
     staat.qrDataUrl = null;      // gekoppeld; de QR is nergens meer goed voor
     staat.qrSindsIso = null;
@@ -1004,7 +1103,22 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     planOpwarmen();
   });
 
-  client.on('authenticated', () => { staat.laatsteFout = null; raakAan(); });
+  client.on('authenticated', () => {
+    boek('authenticated');
+    koppelvenster.activiteit();
+    staat.laatsteFout = null; raakAan();
+  });
+  // Tijdens het koppelen is dit het enige teken van leven: 'authenticated'
+  // komt in 1.34.8 pas na de eerste synchronisatie (onAppStateHasSyncedEvent).
+  client.on('loading_screen', (procent) => {
+    koppelvenster.activiteit();
+    const p = Number(procent);
+    boek('loading_screen', Number.isFinite(p) ? Math.round(p) + '%' : null);
+  });
+  client.on('change_state', (toestand) => {
+    koppelvenster.activiteit();
+    boek('change_state', String(toestand || '').slice(0, 40));
+  });
   /** Een afmelding of verbroken verbinding vastleggen. Alleen tijd en reden. */
   function noteerAfmelding(reden) {
     const nu = new Date().toISOString();
@@ -1015,6 +1129,8 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
   }
 
   client.on('auth_failure', (m) => {
+    boek('auth_failure', korteMelding(m));
+    sluitKoppelvenster('auth_failure');
     noteerAfmelding('auth_failure');
     // De bewaarde sessie wordt niet meer geaccepteerd: apart zetten, QR.
     sessie.markeerDood('auth_failure');
@@ -1024,6 +1140,12 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     herverbinder.verbroken('auth_failure');
   });
   client.on('disconnected', (reden) => {
+    boek('disconnected', String(reden || 'onbekend'));
+    // Elke 'disconnected' sluit het koppelvenster: bij LOGOUT is het apparaat
+    // afgemeld, bij een andere reden heeft de bibliotheek zelf al destroy()
+    // gedaan. In beide gevallen is er niets meer te koppelen in deze browser.
+    sluitKoppelvenster(String(reden || 'onbekend'));
+    if (String(reden) === 'LOGOUT') afmeldingLoopt = true;
     noteerAfmelding(reden);
     // LOGOUT = WhatsApp heeft dit apparaat afgemeld. Die sessie komt niet meer
     // terug: niet opnieuw proberen te hervatten, maar apart zetten en een QR
@@ -1223,9 +1345,12 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
      */
     onverwachteFout(e, soort) {
       const melding = korteMelding(e);
-      const actie = beoordeelOnverwacht({ melding, soort, verbonden: staat.verbonden });
+      const koppelen = koppelvenster.loopt();
+      const actie = beoordeelOnverwacht({ melding, soort, verbonden: staat.verbonden, koppelen });
       staat.laatsteFout = 'onverwachte fout (' + soort + '): ' + melding;
       console.error('[brug]', staat.laatsteFout, '→', actie);
+      boek('onverwacht', melding + ' → ' + actie + (koppelen ? ' (koppelen loopt)' : ''));
+      if (koppelen && actie === 'negeer' && !staat.verbonden) koppelvenster.onderdruk();
       if (actie === 'herstel') {
         // Niet als afmelding boeken: de echte reden (bv. LOGOUT) staat daar al.
         staat.verbonden = false;
@@ -1239,6 +1364,14 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     zetMelder(fn) { melder = typeof fn === 'function' ? fn : null; },
     /** Stand voor de hartslag: alleen tellers, geen persoonsdata. */
     herverbindStand: () => herverbinder.stand(),
+    /** 'Wat er gebeurde': de laatste gebeurtenissen, oudste eerst. Nooit een nummer of tekst. */
+    logboek: () => logboek.lijst(),
+    logboekStand: () => logboek.stand(),
+    /** Voor server.js: proces gestart / gestopt. Alleen soorten uit de vaste lijst. */
+    noteer: boek,
+    bewaarLogboek: () => logboek.bewaarNu(),
+    /** Loopt er een koppeling? Zie lib/koppelvenster.js. */
+    koppelStand: () => ({ ...koppelvenster.stand(), afmelding_loopt: afmeldingLoopt, auth_timeout_ms: cfg.authTimeoutMs }),
     /** Wat de wachthond gedaan heeft. Alleen tellingen en tijdstempels. */
     wachthondStand : () => wachthond.stand(),
 
@@ -1263,7 +1396,7 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
     async herkoppel({ wisSessie = false } = {}) {
       return herkoppelKern({
         staat,
-        afbreken: () => client.destroy(),
+        afbreken: async () => { try { await client.destroy(); } finally { naAfbreken(); } },
         // NOOIT WISSEN: de sessiemap wordt apart gezet ('<map>.dood-<tijd>').
         // De knop doet wat hij belooft — er komt een nieuwe QR — maar er valt
         // altijd iets terug te zetten.
@@ -1272,10 +1405,11 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
         // de verbinding er is, en dat kan tientallen seconden duren. De
         // aanroeper krijgt meteen antwoord en kijkt daarna op /status.
         start   : async () => {
+          boek('client_start', 'handmatig herkoppelen');
           client.initialize().catch((e) => {
             staat.laatsteFout = 'herkoppelen faalde: ' + (e?.message || e);
             console.error('[brug]', staat.laatsteFout);
-            herverbinder.verbroken('herkoppelen faalde');
+            herstelTenzijKoppelen('herkoppelen faalde');
           });
         },
         herverbinder,
@@ -1295,16 +1429,21 @@ export function maakWhatsapp({ cfg, leadlijst, webhook }) {
           await kaartGeladen;
           const voor = await sessie.voorStart();
           if (voor.apart) staat.laatsteFout = 'sessie was dood (' + voor.reden + ') — apart gezet, wacht op QR';
+          boek('client_start', voor.apart ? 'verse sessie' : 'start');
           await client.initialize();
         } catch (e) {
           staat.laatsteFout = 'starten faalde: ' + korteMelding(e);
           console.error('[brug]', staat.laatsteFout);
           await sessie.startMislukt(e);
-          herverbinder.verbroken('starten faalde');
+          // Kwam er al een QR en wordt er gescand, dan niet afbreken: de
+          // framenavigated-handler van de bibliotheek injecteert zelf opnieuw.
+          herstelTenzijKoppelen('starten faalde');
         }
       })();
     },
-    async stop() {
+    async stop(reden = 'stop') {
+      boek('proces_stop', reden);
+      logboek.bewaarNu();
       stopOpwarmen();
       try { await kaartbestand.bewaarNu(kaartVoorBestand()); } catch (_) {}
       // Ook de wachthond: anders trekt hij tijdens het afsluiten nog aan de bel
