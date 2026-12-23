@@ -43,24 +43,34 @@ async function inBlokken(ids, maak) {
   return uit;
 }
 
-/** De kandidaat-leads: proefleads van de laatste POT_MAX_DAGEN dagen. */
-export async function leesKandidaten(db, nuMs) {
+/**
+ * De kandidaat-leads: proefleads van de laatste POT_MAX_DAGEN dagen.
+ * scopeEigenaarId gezet (leadpot-mentor) → alleen de eigen leads.
+ */
+export async function leesKandidaten(db, nuMs, scopeEigenaarId = null) {
   const vanIso = new Date(nuMs - POT_MAX_DAGEN * DAG_MS).toISOString();
-  const { data, error } = await db
+  let q = db
     .from('leads')
     .select('*')
     .is('verwijderd_op', null)
     .gte('aangemaakt', vanIso)
-    .or('traject.ilike.minicursus,traject.ilike.7-daagse,bron.ilike.kennismakingscursus*,bron.ilike.7-daagse*')
+    .or('traject.ilike.minicursus,traject.ilike.7-daagse,bron.ilike.kennismakingscursus*,bron.ilike.7-daagse*');
+  if (scopeEigenaarId) q = q.eq('eigenaar_id', scopeEigenaarId);
+  const { data, error } = await q
     .order('aangemaakt', { ascending: false })
     .limit(3000);
   if (error) throw new Error('leads lezen: ' + error.message);
   return data || [];
 }
 
-/** Alle leadkaarten, elke status. Klein: ontstaan pas bij actie. */
-export async function leesLeadkaarten(db) {
-  const { data, error } = await alleenLeadlijst(db.from('opvolging_taken').select('*'))
+/**
+ * Alle leadkaarten, elke status. Klein: ontstaan pas bij actie.
+ * scopeEigenaarId gezet (leadpot-mentor) → alleen kaarten van de eigen leads.
+ */
+export async function leesLeadkaarten(db, scopeEigenaarId = null) {
+  let q = alleenLeadlijst(db.from('opvolging_taken').select('*'));
+  if (scopeEigenaarId) q = q.eq('eigenaar_id', scopeEigenaarId);
+  const { data, error } = await q
     .order('created_at', { ascending: false })
     .limit(5000);
   if (error) throw new Error('leadkaarten lezen: ' + error.message);
@@ -193,13 +203,14 @@ async function leesLijstenZacht(db, meldingen) {
  *
  * @param {object} [opties]
  * @param {string} [opties.lijstId] ook de volledige weergave van deze lijst
+ * @param {string|null} [opties.scopeEigenaarId] leadpot-mentor → alleen eigen leads
  * @returns {Promise<object>} uitvoer van stelPottenSamen() + meldingen + lijsten
  */
-export async function laadLeadsOverzicht(db, nuMs = Date.now(), { lijstId = null } = {}) {
+export async function laadLeadsOverzicht(db, nuMs = Date.now(), { lijstId = null, scopeEigenaarId = null } = {}) {
   const meldingen = [];
   const [leads, kaarten, daglijstTelefoons, lijstInfo] = await Promise.all([
-    leesKandidaten(db, nuMs),
-    leesLeadkaarten(db),
+    leesKandidaten(db, nuMs, scopeEigenaarId),
+    leesLeadkaarten(db, scopeEigenaarId),
     leesDaglijstTelefoons(db),
     leesLijstenZacht(db, meldingen),
   ]);
@@ -211,7 +222,11 @@ export async function laadLeadsOverzicht(db, nuMs = Date.now(), { lijstId = null
   let extraLeads = [];
   if (ontbrekend.length) {
     try {
-      extraLeads = await inBlokken(ontbrekend, (blok) => db.from('leads').select('*').in('id', blok));
+      extraLeads = await inBlokken(ontbrekend, (blok) => {
+        let q = db.from('leads').select('*').in('id', blok);
+        if (scopeEigenaarId) q = q.eq('eigenaar_id', scopeEigenaarId);
+        return q;
+      });
     } catch (e) {
       console.warn('[opvolging-leads] extra leads (soft):', e?.message || e);
     }

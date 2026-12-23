@@ -18,6 +18,7 @@ import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { vindOfMaakAccount, zetGrant, telefoonE164, vanIso, totIso } from './_lib/lms-provisioning.js';
 import { vindLeadAccount, isEmailBezetFout } from './_lib/lead-lms-account.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const EMAIL_RE = /.+@.+\..+/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -48,6 +49,8 @@ export default async function handler(req, res) {
   const nieuw = Array.isArray(body.nieuw) ? body.nieuw : [];
 
   if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ongeldig' });
+  // Leadpot: een mentor mag alleen zijn eigen lead bewerken.
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Geldig e-mailadres vereist' });
   const okDatum = (p, eisTot) => DATE_RE.test(String(p.van || '')) &&
     (!eisTot || DATE_RE.test(String(p.tot || ''))) &&

@@ -26,6 +26,7 @@ import { requirePermission } from './_lib/requirePermission.js';
 import { vindOfMaakAccount, zetGrant, telefoonE164, vanIso, totIso } from './_lib/lms-provisioning.js';
 import { stuurWelkom, welkomUitkomst } from './_lib/welkom.js';
 import { normaliseerProductSlug } from './_lib/lead-lms-account.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_TRIAL_DAYS = 7;
@@ -53,6 +54,9 @@ export default async function handler(req, res) {
     : DEFAULT_TRIAL_DAYS;
 
   if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id (uuid) vereist' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead toegang geven.
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
 
   try {
     // 1) Lead ophalen.

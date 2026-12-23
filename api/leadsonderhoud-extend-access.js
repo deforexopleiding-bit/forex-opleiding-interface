@@ -16,6 +16,7 @@ import nodemailer from 'nodemailer';
 import { supabaseAdmin } from './supabase.js';
 import { createUserClient } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 import { zetGrant, vanIso, totIso } from './_lib/lms-provisioning.js';
 import { sendTemplate } from './_lib/meta-whatsapp.js';
 import { haalLijn } from './_lib/leadsonderhoud-gesprekken.js';
@@ -127,6 +128,9 @@ export default async function handler(req, res) {
 
   const { lead_id, days, to_date } = req.body || {};
   if (!lead_id) return res.status(400).json({ error: 'lead_id verplicht' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead verlengen.
+  if (!(await eisLeadEigenaarschap(req, res, lead_id))) return;
   if (!days && !to_date) return res.status(400).json({ error: 'days OF to_date vereist' });
   const daysNum = days ? Number(days) : null;
   if (days && (!Number.isFinite(daysNum) || daysNum < 1 || daysNum > 365)) {

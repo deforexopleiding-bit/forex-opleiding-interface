@@ -12,6 +12,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 // BP2 v3 (2026-09-01): setter-scope VERWIJDERD — Romy doet alle contacten.
 
 export default async function handler(req, res) {
@@ -43,6 +44,12 @@ export default async function handler(req, res) {
     const lead = viewRes.data;
     const raw  = rawRes.data;
     if (!lead || !raw) return res.status(404).json({ error: 'Lead niet gevonden' });
+
+    // Leadpot-mentor: alleen een eigen lead. 404 i.p.v. 403: bestaan niet onthullen.
+    const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+    if (scopeEigenaarId && raw.eigenaar_id !== scopeEigenaarId) {
+      return res.status(404).json({ error: 'Lead niet gevonden' });
+    }
 
     let eigenaar = null;
     if (raw.eigenaar_id) {

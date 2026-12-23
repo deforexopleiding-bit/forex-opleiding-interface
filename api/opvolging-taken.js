@@ -25,6 +25,7 @@ import { requirePermission } from './_lib/requirePermission.js';
 import { telPogingen } from './_lib/opvolging-poging-telling.js';
 import { haalWaRegelsVanaf, volledigeHistorie } from './_lib/opvolging-call-wa.js';
 import { alleenDaglijst } from './_lib/opvolging-lijst.js';
+import { leadpotScope, scopeFilterEigenaar, weigerVoorMentor } from './_lib/leadpot-scope.js';
 
 const isoDag = (d) => new Date(d).toISOString().slice(0, 10);
 
@@ -46,6 +47,16 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  // Mentoren horen niet in de team-daglijst; zij werken via "Mijn leadpot".
+  if (await weigerVoorMentor(req, res)) return;
+
+  // LEADPOT-PRIVACY. Deze lijst is de dáglijst (geen leadpot), maar de kaarten
+  // dragen lead-namen en -nummers. Een kale mentor (mentor zonder
+  // super_admin/admin/manager, ook mét sales) mag alleen kaarten van eigen
+  // leads zien. scoped() voegt het eigenaar_id-filter toe als dat zo is, en
+  // laat de query ongemoeid voor iedereen anders. Zie api/_lib/leadpot-scope.js.
+  const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+  const scoped = (qb) => (scopeEigenaarId ? qb.eq('eigenaar_id', scopeEigenaarId) : qb);
 
   const vandaag = isoDag(Date.now());
   const q = req.query || {};
@@ -55,8 +66,8 @@ export default async function handler(req, res) {
     if (q.view === 'archief') {
       // Alleen de daglijst — de afgeronde leadkaarten staan in de eigen pot
       // Afgerond van 'Leads bellen'. Zie api/_lib/opvolging-lijst.js.
-      const { data: arch, error: archErr } = await alleenDaglijst(supabaseAdmin
-        .from('opvolging_taken').select('*'))
+      const { data: arch, error: archErr } = await scoped(alleenDaglijst(supabaseAdmin
+        .from('opvolging_taken').select('*')))
         .eq('status', 'gearchiveerd')
         .order('gearchiveerd_at', { ascending: false })
         .limit(200);
@@ -93,13 +104,13 @@ export default async function handler(req, res) {
     }
 
     // Vandaag toont ook wat is blijven liggen; een andere dag toont enkel die dag.
-    let sel = alleenDaglijst(supabaseAdmin.from('opvolging_taken').select('*')).eq('status', 'open');
+    let sel = scoped(alleenDaglijst(supabaseAdmin.from('opvolging_taken').select('*'))).eq('status', 'open');
     sel = dag === vandaag ? sel.lte('due', vandaag) : sel.eq('due', dag);
     const { data: taken, error: takenErr } = await sel.order('due', { ascending: true });
     if (takenErr) throw takenErr;
 
-    const { data: wacht, error: wachtErr } = await alleenDaglijst(supabaseAdmin
-      .from('opvolging_taken').select('*'))
+    const { data: wacht, error: wachtErr } = await scoped(alleenDaglijst(supabaseAdmin
+      .from('opvolging_taken').select('*')))
       .eq('status', 'wacht_inplanning')
       .order('agenda_doorgestuurd_at', { ascending: true });
     if (wachtErr) throw wachtErr;
@@ -135,8 +146,8 @@ export default async function handler(req, res) {
     const includeIngepland = String(q.include_ingepland || '') === '1';
     let ingepland = [];
     if (includeIngepland) {
-      const { data: ing, error: ingErr } = await alleenDaglijst(supabaseAdmin
-        .from('opvolging_taken').select('*'))
+      const { data: ing, error: ingErr } = await scoped(alleenDaglijst(supabaseAdmin
+        .from('opvolging_taken').select('*')))
         .eq('status', 'ingepland')
         .order('updated_at', { ascending: false })
         .limit(50);

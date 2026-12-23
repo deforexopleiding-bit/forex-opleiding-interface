@@ -319,6 +319,9 @@ const FEATURE_REGISTRY = [
     { key:'mentor.payout.run', label:'Uitbetalings-run starten (vrijgegeven entries -> uitbetaald)' },
     { key:'mentor.admin.view', label:'Mentor admin-view (per mentor meekijken via /modules/mentor-detail.html)' },
   ]},
+  { moduleKey:'leadpot', moduleLabel:'Leadpot', moduleIcon:'ti-link', features:[
+    { key:'leadpot.beheer', label:'Leadpot beheren (links, QR, uitsluitlijst)' },
+  ]},
   { moduleKey:'admin', moduleLabel:'Admin', moduleIcon:'ti-settings', features:[
     { key:'admin.module.access', label:'Module zichtbaar' },
     { key:'admin.user.invite', label:'Gebruiker uitnodigen' },

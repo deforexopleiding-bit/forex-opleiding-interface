@@ -33,6 +33,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { bepaalStartPoging } from './_lib/opvolging-taak-poging.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
 import { telefoonNlBe } from './_lib/phone-e164.js';
@@ -65,6 +66,7 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   const naam = String(b.naam || '').trim();

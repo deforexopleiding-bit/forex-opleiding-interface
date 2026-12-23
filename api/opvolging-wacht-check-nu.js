@@ -26,6 +26,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { beslisWachtInplanning } from './_lib/opvolging-doorrol.js';
 import { kiesGhlAfspraak } from './_lib/opvolging-agenda-doorsturen.js';
 import { resolveGhlContactId } from './_lib/create-appointment-from-lead.js';
@@ -83,6 +84,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.module.access'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const taakId = String((req.query || {}).taak_id || '');
   if (!taakId) return res.status(400).json({ error: 'taak_id ontbreekt' });

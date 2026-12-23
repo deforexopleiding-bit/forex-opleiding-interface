@@ -597,7 +597,7 @@ const V2_MODULES = new Set(['klanten']);
 // nieuwe v2-view alle taken kan (dus geen half-af scherm voor het team).
 // Dashboard heeft z'n data-ronde al gehad (#1210) en staat aan; klanten is
 // de originele v2-basis.
-const V2_ACTIVE_ALLOWLIST = new Set(['klanten', 'dashboard', 'sales', 'leads', 'finance', 'tickets', 'taken', 'onboarding', 'logboek', 'agents', 'events', 'webinar', 'binnenkort', 'verdiensten', 'mentoren', 'email', 'followup', 'inbox', 'leadsonderhoud', 'lisa', 'wanbetalers', 'studenten', 'instellingen', 'automatiseringen', 'setter-payout', 'support', 'scans', 'trainingdrops', 'contentmachine', 'iris', 'automation', 'checkin']);
+const V2_ACTIVE_ALLOWLIST = new Set(['klanten', 'dashboard', 'sales', 'leads', 'finance', 'tickets', 'taken', 'onboarding', 'logboek', 'agents', 'events', 'webinar', 'binnenkort', 'verdiensten', 'mentoren', 'leadpot', 'email', 'followup', 'inbox', 'leadsonderhoud', 'lisa', 'wanbetalers', 'studenten', 'instellingen', 'automatiseringen', 'setter-payout', 'support', 'scans', 'trainingdrops', 'contentmachine', 'iris', 'automation', 'checkin']);
 
 // ── Preview-override via URL query-param ──────────────────────────────────
 // `?v2preview=sales` (of comma-list `?v2preview=sales,finance,lisa`) forceert
@@ -669,6 +669,7 @@ const LEGACY_URLS = {
   events:           null,                                     // v2-native
   onboarding:       null,                                     // v2-native
   mentoren:         null,                                     // v2-native (was: /modules/mentoren-beheer.html)
+  leadpot:          null,                                     // v2-native (leadpot-beheer-v2.js)
   leads:            null,                                     // v2-native (was: /modules/leads.html)
   nieuwsbrief:      null,                                     // placeholder
   leadsonderhoud:   null,                                     // v2-native (was: /modules/leadsonderhoud.html)

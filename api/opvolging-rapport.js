@@ -46,6 +46,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { bouwTijdlijn } from './_lib/opvolging-tijdlijn.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import {
   isMoeite, isContact, isGesprek, gesprekDuur, classificeerResultaat, WA_SOORTEN,
   GESPROKEN, NIET_OPGENOMEN, VIA_ANDER,
@@ -145,6 +146,8 @@ export default async function handler(req, res) {
       hint : 'Staat de sleutel al in role_permissions? Zie docs/sql-migrations/2026-09-06-opvolging-rapport.sql deel 2.',
     });
   }
+  // Het rapport gaat over de béller (team). Mentoren horen hier niet.
+  if (await weigerVoorMentor(req, res)) return;
 
   const q = req.query || {};
   const vandaag = vandaagNL();

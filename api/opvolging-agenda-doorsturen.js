@@ -31,6 +31,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { brugFetch } from './_lib/whatsapp-brug-client.js';
 import { normaliseerNummer } from './_lib/whatsapp-brug-nummers.js';
 import { brugLeadlijstVerversen } from './_lib/opvolging-brug-ververs.js';
@@ -61,6 +62,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.taak.afronden'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.taak.afronden)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   if (!b.taak_id) return res.status(400).json({ error: 'taak_id ontbreekt' });

@@ -1,6 +1,11 @@
 // api/leads-update.js
-// POST { id, status?, notitie?, eigenaar_id? } → wijzig alleen die 3 velden.
+// POST { id, status?, notitie? } → wijzig alleen die velden.
 // Permission: leads.update.
+//
+// eigenaar_id kan hier NIET meer gewijzigd worden: de eigenaar van een lead
+// verzetten (ook de eerste toewijzing met de hand) mag alleen een admin en
+// gaat via api/leads-eigenaar-verzetten.js. eigenaar_id in de body wordt
+// genegeerd (belandt in `rejected`).
 //
 // KRITIEK: server-side whitelist via buildLeadUpdatePatch(). Vastleg-velden
 // (kwalificatie, score, drempel, afwijzer, antwoorden) worden HARD genegeerd
@@ -11,6 +16,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { buildLeadUpdatePatch } from './_lib/leads-update-whitelist.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -27,6 +33,9 @@ export default async function handler(req, res) {
   const body = req.body || {};
   const id = body.id ? String(body.id).trim() : null;
   if (!id) return res.status(400).json({ error: 'id vereist' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead bijwerken.
+  if (!(await eisLeadEigenaarschap(req, res, id))) return;
 
   const { patch, error, rejected } = buildLeadUpdatePatch(body);
   if (error) return res.status(422).json({ error, rejected });

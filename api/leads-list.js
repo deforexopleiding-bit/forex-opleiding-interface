@@ -24,9 +24,16 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 // BP2 v3 (2026-09-01): setter-scope hier VERWIJDERD — Romy doet nu álle
 // gesprekken/contacten, dus ongefilterd zoals andere rollen. Scope blijft
 // alleen op opstartsessies-list.
+//
+// Leadpot (2026-12-23): een mentor (ook mentor+sales) ziet alleen eigen leads.
+// De view leads_overzicht heeft geen eigenaar_id-kolom, dus we halen eerst de
+// eigen lead-ids uit de ruwe leads-tabel (eigenaar_id = uid) en filteren de view
+// op .in('id', ...). Zo is geen wijziging aan de view nodig. Voor niet-mentoren
+// (scopeEigenaarId = null) verandert er niets.
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -75,15 +82,34 @@ export default async function handler(req, res) {
   // (de echte afdwinging zit server-side in leads-verwijder/-herstel).
   const canDelete = await requirePermission(req, 'leads.delete');
 
+  // Leadpot-mentor: alleen eigen leads.
+  const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+
   try {
     if (importBatch != null) {
-      return res.status(200).json(await importBatchLijst({ importBatch, uitgenodigd, archief, search, status, limit, offset, canDelete }));
+      return res.status(200).json(await importBatchLijst({ importBatch, uitgenodigd, archief, search, status, limit, offset, canDelete, scopeEigenaarId }));
     }
+
+    // Mentor-scope: eigen lead-ids uit de ruwe tabel (de view kent eigenaar_id
+    // niet). Geen eigen leads -> meteen lege lijst.
+    let eigenIds = null;
+    if (scopeEigenaarId) {
+      let iq = supabaseAdmin.from('leads').select('id').eq('eigenaar_id', scopeEigenaarId).limit(10000);
+      iq = archief ? iq.not('verwijderd_op', 'is', null) : iq.is('verwijderd_op', null);
+      const { data: idRows, error: idErr } = await iq;
+      if (idErr) throw new Error('eigen leads: ' + idErr.message);
+      eigenIds = (idRows || []).map((r) => r.id);
+      if (eigenIds.length === 0) {
+        return res.status(200).json({ items: [], total: 0, has_more: false, limit, offset, can_delete: canDelete, archief });
+      }
+    }
+
     let qy = supabaseAdmin
       .from('leads_overzicht')
       .select('id, naam, email, telefoon, soort, bron, traject, kwalificatie, score, drempel, status, aangemaakt, tag, afspraak_op', { count: 'exact' })
       .order('aangemaakt', { ascending: false })
       .range(offset, offset + limit - 1);
+    if (eigenIds) qy = qy.in('id', eigenIds);
 
     // Actief vs. archief.
     qy = archief ? qy.not('verwijderd_op', 'is', null) : qy.is('verwijderd_op', null);
@@ -139,13 +165,14 @@ export default async function handler(req, res) {
  * leads_overzicht kent de importkolommen niet). Zelfde vorm als de gewone lijst,
  * plus de importvelden. Fout 42703 = migratie 2026-10-26-leads-ghl-import.sql niet gedraaid.
  */
-async function importBatchLijst({ importBatch, uitgenodigd, archief, search, status, limit, offset, canDelete }) {
+async function importBatchLijst({ importBatch, uitgenodigd, archief, search, status, limit, offset, canDelete, scopeEigenaarId = null }) {
   let qy = supabaseAdmin
     .from('leads')
     .select('id, voornaam, achternaam, email, telefoon, soort, bron, traject, kwalificatie, score, drempel, status, aangemaakt, afspraak_op, import_batch, ghl_tag, ghl_created, uitgenodigd_op, uitgenodigd_campagne', { count: 'exact' })
     .eq('import_batch', importBatch)
     .order('aangemaakt', { ascending: false })
     .range(offset, offset + limit - 1);
+  if (scopeEigenaarId) qy = qy.eq('eigenaar_id', scopeEigenaarId);
   qy = archief ? qy.not('verwijderd_op', 'is', null) : qy.is('verwijderd_op', null);
   if (uitgenodigd === 'ja') qy = qy.not('uitgenodigd_op', 'is', null);
   else if (uitgenodigd === 'nee') qy = qy.is('uitgenodigd_op', null);

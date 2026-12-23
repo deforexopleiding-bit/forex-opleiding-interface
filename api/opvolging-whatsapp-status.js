@@ -12,6 +12,7 @@
 
 import { createUserClient } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { brugFetch, brugFoutNaarHttp } from './_lib/whatsapp-brug-client.js';
 
 export default async function handler(req, res) {
@@ -25,6 +26,7 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   const wat = String(req.query?.wat || 'status').toLowerCase();
   if (wat !== 'status' && wat !== 'qr') return res.status(400).json({ error: "wat moet 'status' of 'qr' zijn" });

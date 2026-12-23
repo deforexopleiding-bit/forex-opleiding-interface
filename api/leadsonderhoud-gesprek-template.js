@@ -42,6 +42,7 @@ import { haalLijn, trajectSlugs, vindLeadConv } from './_lib/leadsonderhoud-gesp
 import { logOutboundWa } from './_lib/wa-outbound-log.js';
 import { sendTemplate, MetaNotConfiguredError } from './_lib/meta-whatsapp.js';
 import { renderTemplatePreview } from './_lib/render-template-preview.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TEMPLATE_NAME = 200;
@@ -77,6 +78,9 @@ export default async function handler(req, res) {
   if (!UUID_RE.test(leadId))              return res.status(400).json({ error: 'lead_id ontbreekt of ongeldig' });
   if (!templateName)                      return res.status(400).json({ error: 'template_name vereist' });
   if (templateName.length > MAX_TEMPLATE_NAME) return res.status(400).json({ error: 'template_name te lang' });
+
+  // Leadpot: een mentor mag alleen zijn eigen lead een template sturen.
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
 
   // Normaliseer variables naar string-array, cap per waarde.
   const variables = rawVars.map(v => String(v == null ? '' : v).slice(0, MAX_VAR_LEN));

@@ -27,6 +27,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { terugInLijstPatch } from './_lib/opvolging-terug-in-lijst.js';
 import { isLeadkaart } from './_lib/opvolging-lijst.js';
 import {
@@ -69,6 +70,7 @@ export default async function handler(req, res) {
 
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   if (!b.taak_id) return res.status(400).json({ error: 'taak_id ontbreekt' });

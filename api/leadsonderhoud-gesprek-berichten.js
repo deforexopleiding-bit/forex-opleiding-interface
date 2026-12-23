@@ -25,6 +25,7 @@ import {
   nummerVarianten, vindLeadConv,
 } from './_lib/leadsonderhoud-gesprekken.js';
 import { vulSjabloon } from './_lib/leadsonderhoud-sjabloon.js';
+import { eisLeadEigenaarschap } from './_lib/leadpot-scope.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -53,6 +54,8 @@ export default async function handler(req, res) {
   }
 
   if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ontbreekt of ongeldig' });
+  // Leadpot: een mentor mag alleen de draad van zijn eigen lead inzien.
+  if (!(await eisLeadEigenaarschap(req, res, leadId))) return;
   const markRead = String(req.query.mark_as_read || '') === 'true';
 
   try {

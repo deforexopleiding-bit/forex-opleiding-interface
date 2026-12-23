@@ -41,6 +41,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { telefoonNlBe } from './_lib/phone-e164.js';
 import { dagPlus, WAKKER_DAGEN_VOOR_EVENT, badgeVoorEvent } from './_lib/opvolging-aanmelding.js';
 import { onAttendeePlekChange, PLEK_SELECT } from './_lib/event-attendee-mutations.js';
@@ -65,6 +66,7 @@ export default async function handler(req, res) {
   if (!user) return res.status(401).json({ error: 'Niet geauthenticeerd' });
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
+  if (await weigerVoorMentor(req, res)) return;
 
   // Dit endpoint IS het afronden van een aanmeldkaart: bevestigd, gesprek
   // gehad, geen interesse, verplaatst. Vandaar dezelfde sleutel als bij de

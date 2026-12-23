@@ -24,6 +24,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { weigerVoorMentor } from './_lib/leadpot-scope.js';
 import { alleenDaglijst, alleenLeadlijst } from './_lib/opvolging-lijst.js';
 import { leesKandidaten } from './_lib/opvolging-leads-data.js';
 import { dagInZone, telefoonVan } from './_lib/opvolging-leads-pot.js';
@@ -83,6 +84,7 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'opvolging.leads.view'))) {
     return res.status(403).json({ error: 'Geen rechten (opvolging.leads.view)' });
   }
+  if (await weigerVoorMentor(req, res)) return;
 
   const b = req.body || {};
   const apart = b.modus === 'aparte_lijst';
