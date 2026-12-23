@@ -258,7 +258,7 @@ export function bouwTeamMail({ gesprek, reden, eersteBericht, laatsteBericht, aa
   const intro = reden === 'opnieuw'
     ? `${naam} schrijft opnieuw, en er reageerde al een tijd niemand van ons.`
       + (aantalOnbeantwoord > 1 ? ` Er staan ${aantalOnbeantwoord} berichten zonder antwoord.` : '')
-    : `${naam} is een gesprek begonnen in de supportchat op de website.`;
+    : `${naam} is een gesprek begonnen in ${/\/meekijken\//.test(String(g.bron_url || '')) ? 'de 7-daagse omgeving van het LMS' : 'de supportchat op de website'}.`;
 
   const rij = (label, waarde) => `<tr><td style="padding:5px 14px 5px 0;color:#586374;font-size:13px;vertical-align:top;white-space:nowrap">${label}</td>`
     + `<td style="padding:5px 0;font-size:14px;color:#10284A">${waarde}</td></tr>`;
