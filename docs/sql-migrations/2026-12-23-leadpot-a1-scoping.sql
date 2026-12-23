@@ -2,8 +2,10 @@
 -- 2026-12-23-leadpot-a1-scoping.sql   (UP)
 -- Fase A, stap 1 (eerst): privacy-scoping + gedeelde rol-helpers.
 --
--- Een "kale" mentor (alleen rol 'mentor') mag alleen zijn EIGEN leads en
--- opvolgtaken zien/wijzigen. super_admin/admin/manager en sales zien alles.
+-- Een mentor (met de rol 'mentor', ook naast 'sales') mag alleen zijn EIGEN
+-- leads en opvolgtaken zien/wijzigen. Alleen super_admin/admin/manager zien alles; de
+-- salesrol heft de scoping NIET op (een mentor+sales blijft dus beperkt tot
+-- eigen leads). Gelijk aan a1b, de versie die live in de database draait.
 -- Reden: de leads/opvolging-RLS staat nu op is_crm_staff(), en 'mentor' valt
 -- daaronder, dus zonder deze migratie ziet elke mentor alle leads.
 --
@@ -38,9 +40,9 @@ returns boolean language sql stable security definer set search_path = public as
       select 1 from public.user_roles ur where ur.user_id = p_uid and ur.role = 'mentor'
     )
     and not exists (
-      select 1 from public.profiles  pr where pr.id = p_uid       and pr.role in ('super_admin','admin','manager','sales')
+      select 1 from public.profiles  pr where pr.id = p_uid       and pr.role in ('super_admin','admin','manager')
       union all
-      select 1 from public.user_roles ur where ur.user_id = p_uid and ur.role in ('super_admin','admin','manager','sales')
+      select 1 from public.user_roles ur where ur.user_id = p_uid and ur.role in ('super_admin','admin','manager')
     );
 $$;
 

@@ -13,6 +13,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { alleenDaglijst, pogingenAlleenDaglijst, POGING_LIJST_EMBED } from './_lib/opvolging-lijst.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 
 const DOEL_BELLEN_PER_DAG = 2;
 const isoDag = (d) => new Date(d).toISOString().slice(0, 10);
@@ -33,6 +34,12 @@ export default async function handler(req, res) {
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
 
+  // LEADPOT-PRIVACY. Zie de kop van api/opvolging-taken.js: een kale mentor
+  // ziet alleen daglijstkaarten van eigen leads. scoped() voegt het
+  // eigenaar_id-filter toe, en laat de query ongemoeid voor iedereen anders.
+  const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+  const scoped = (qb) => (scopeEigenaarId ? qb.eq('eigenaar_id', scopeEigenaarId) : qb);
+
   const vandaag = isoDag(Date.now());
   const q = req.query || {};
   const dag = /^\d{4}-\d{2}-\d{2}$/.test(q.dag || '') ? q.dag : vandaag;
@@ -41,18 +48,27 @@ export default async function handler(req, res) {
   try {
     // Alleen de daglijst: de leadkaarten van 'Leads bellen' horen niet in
     // Daves dashboard. Zie api/_lib/opvolging-lijst.js.
-    const { data: open, error: e1 } = await alleenDaglijst(supabaseAdmin
-      .from('opvolging_taken').select('*')).eq('status', 'open').lte('due', dag);
+    const { data: open, error: e1 } = await scoped(alleenDaglijst(supabaseAdmin
+      .from('opvolging_taken').select('*'))).eq('status', 'open').lte('due', dag);
     if (e1) throw e1;
 
-    const { data: overig, error: e2 } = await alleenDaglijst(supabaseAdmin
-      .from('opvolging_taken').select('*'))
+    const { data: overig, error: e2 } = await scoped(alleenDaglijst(supabaseAdmin
+      .from('opvolging_taken').select('*')))
       .in('status', ['wacht_inplanning', 'ingepland', 'gearchiveerd']);
     if (e2) throw e2;
 
-    const { data: pog, error: e3 } = await pogingenAlleenDaglijst(supabaseAdmin
+    // Voor een kale mentor beperken we ook de pogingen tot zijn eigen kaarten:
+    // de weekstrip telt pogingen daglijst-breed, en zonder dit filter zou die
+    // telling nog steeds over alle leads gaan. De taak-ids komen uit de reeds
+    // gescopede open+overig; is dat leeg, dan is er niets te tellen.
+    let pogQ = pogingenAlleenDaglijst(supabaseAdmin
       .from('opvolging_pogingen').select('*, ' + POGING_LIJST_EMBED))
       .gte('tijdstip', weekStart + 'T00:00:00Z');
+    if (scopeEigenaarId) {
+      const eigenIds = [...(open || []), ...(overig || [])].map((t) => t.id);
+      pogQ = pogQ.in('taak_id', eigenIds.length ? eigenIds : ['00000000-0000-0000-0000-000000000000']);
+    }
+    const { data: pog, error: e3 } = await pogQ;
     if (e3) throw e3;
 
     const perTaak = new Map();
@@ -132,9 +148,9 @@ export default async function handler(req, res) {
     const statuses = ['open', 'wacht_inplanning', 'ingepland', 'gearchiveerd'];
     const by_status_pairs = await Promise.all(statuses.map(async (st) => {
       try {
-        const { count, error } = await alleenDaglijst(supabaseAdmin
+        const { count, error } = await scoped(alleenDaglijst(supabaseAdmin
           .from('opvolging_taken')
-          .select('id', { count: 'exact', head: true }))
+          .select('id', { count: 'exact', head: true })))
           .eq('status', st);
         if (error) return [st, null];
         return [st, Number(count) || 0];

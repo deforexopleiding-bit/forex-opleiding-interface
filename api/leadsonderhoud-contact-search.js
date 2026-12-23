@@ -26,6 +26,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 
 const MIN_Q_LEN = 2;
 const DEFAULT_LIMIT = 15;
@@ -45,6 +46,13 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Geen rechten (leads.update)' });
   }
 
+  // LEADPOT-PRIVACY. Een kale mentor (mentor zonder super_admin/admin/manager,
+  // ook mét sales) mag alleen EIGEN leads terugkrijgen. Zelfde regel als de
+  // RLS-policies van migratie a1; zie api/_lib/leadpot-scope.js. Customers
+  // blijven buiten deze scope: die dragen geen eigenaar_id en vallen onder de
+  // klanten-privacy, niet de leadpot.
+  const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+
   const q = escOr(req.query.q);
   if (q.length < MIN_Q_LEN) return res.status(200).json({ items: [] });
   const limit = Math.min(MAX_LIMIT, Math.max(1, Number(req.query.limit) || DEFAULT_LIMIT));
@@ -55,10 +63,12 @@ export default async function handler(req, res) {
     // BP3 v23 (2026-09-03) FIX — raw `leads`-tabel heeft GEEN `naam`-kolom
     // (die zit alleen op de VIEW `leads_overzicht`). Zoek op voornaam/
     // achternaam/email/telefoon en compose 'name' bij het serialiseren.
-    const { data: leads, error: lErr } = await supabaseAdmin
+    let leadsQ = supabaseAdmin
       .from('leads')
       .select('id, voornaam, achternaam, email, telefoon, customer_id, source_ref')
-      .or(`voornaam.ilike.${like},achternaam.ilike.${like},email.ilike.${like},telefoon.ilike.${like}`)
+      .or(`voornaam.ilike.${like},achternaam.ilike.${like},email.ilike.${like},telefoon.ilike.${like}`);
+    if (scopeEigenaarId) leadsQ = leadsQ.eq('eigenaar_id', scopeEigenaarId);
+    const { data: leads, error: lErr } = await leadsQ
       .order('created_at', { ascending: false })
       .limit(limit);
     if (lErr) throw new Error('leads-search: ' + lErr.message);

@@ -31,6 +31,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { alleenDaglijst, pogingenAlleenDaglijst, POGING_LIJST_EMBED } from './_lib/opvolging-lijst.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 
 const DAG = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -78,6 +79,12 @@ export default async function handler(req, res) {
   const allowed = await requirePermission(req, 'opvolging.module.access');
   if (!allowed) return res.status(403).json({ error: 'Geen rechten (opvolging.module.access)' });
 
+  // LEADPOT-PRIVACY. Zie de kop van api/opvolging-taken.js: een kale mentor
+  // ziet alleen daglijstkaarten van eigen leads. scoped() voegt het
+  // eigenaar_id-filter toe en laat de query ongemoeid voor iedereen anders.
+  const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+  const scoped = (qb) => (scopeEigenaarId ? qb.eq('eigenaar_id', scopeEigenaarId) : qb);
+
   const q = req.query || {};
   const vandaag = vandaagNL();
   const view = String(q.view || 'balk');
@@ -88,9 +95,9 @@ export default async function handler(req, res) {
     // waren er tien te zien. De rest was niet weg, alleen onbereikbaar.
     if (view === 'later') {
       const na = DAG.test(q.na || '') ? q.na : dagPlus(vandaag, 6);
-      const { data, error } = await alleenDaglijst(supabaseAdmin
+      const { data, error } = await scoped(alleenDaglijst(supabaseAdmin
         .from('opvolging_taken')
-        .select('id,naam,telefoon,reden,badge_label,due,bron,notitie,bron_ref'))
+        .select('id,naam,telefoon,reden,badge_label,due,bron,notitie,bron_ref')))
         .eq('status', 'open')
         .gt('due', na)
         .order('due', { ascending: true })
@@ -134,18 +141,23 @@ export default async function handler(req, res) {
       const ids = [...new Set(opDag.map((p) => p.taak_id))];
       let taken = [];
       if (ids.length) {
-        const { data: tk, error: tkErr } = await alleenDaglijst(supabaseAdmin
+        const { data: tk, error: tkErr } = await scoped(alleenDaglijst(supabaseAdmin
           .from('opvolging_taken')
-          .select('id,naam,telefoon,reden,badge_label,due,bron,notitie,bron_ref,status'))
+          .select('id,naam,telefoon,reden,badge_label,due,bron,notitie,bron_ref,status')))
           .in('id', ids);
         if (tkErr) throw tkErr;
         taken = tk || [];
       }
       const perId = new Map(taken.map((t) => [t.id, t]));
 
+      // Voor een kale mentor: alleen de pogingen die bij een eigen kaart horen.
+      // Zonder dit zouden de pogingen van andermans leads nog als losse regel
+      // (met taak: null) in de tijdlijn verschijnen.
+      const items = scopeEigenaarId ? opDag.filter((p) => perId.has(p.taak_id)) : opDag;
+
       return res.status(200).json({
         dag, vandaag,
-        items: opDag.map((p) => {
+        items: items.map((p) => {
           const t = perId.get(p.taak_id) || null;
           return {
             id: p.id, soort: p.soort, tijdstip: p.tijdstip, resultaat: p.resultaat,
@@ -165,17 +177,32 @@ export default async function handler(req, res) {
 
     // Alle open taken t/m het einde van de balk. Het verleden zit erbij omdat
     // vandaag alles met due <= vandaag toont — die taken tellen dus mee.
-    const { data: open, error: openErr } = await alleenDaglijst(supabaseAdmin
-      .from('opvolging_taken').select('id,due'))
+    const { data: open, error: openErr } = await scoped(alleenDaglijst(supabaseAdmin
+      .from('opvolging_taken').select('id,due')))
       .eq('status', 'open').lte('due', tot);
     if (openErr) throw openErr;
 
+    // Voor een kale mentor: de ids van ALLE eigen daglijstkaarten, zodat ook de
+    // acties-telling hieronder zich tot zijn eigen leads beperkt (de pogingen
+    // dragen zelf geen eigenaar_id; we filteren op de taak).
+    let eigenTaakIds = null;
+    if (scopeEigenaarId) {
+      const { data: eigen, error: eigenErr } = await scoped(alleenDaglijst(supabaseAdmin
+        .from('opvolging_taken').select('id')));
+      if (eigenErr) throw eigenErr;
+      eigenTaakIds = (eigen || []).map((t) => t.id);
+    }
+
     // De acties binnen het venster van de balk, ruim opgehaald en daarna op de
     // Amsterdamse dag gefilterd.
-    const { data: pog, error: pogErr } = await pogingenAlleenDaglijst(supabaseAdmin
+    let pogBalkQ = pogingenAlleenDaglijst(supabaseAdmin
       .from('opvolging_pogingen').select('id,tijdstip,' + POGING_LIJST_EMBED))
       .gte('tijdstip', dagPlus(van, -1) + 'T00:00:00Z')
       .lt('tijdstip', dagPlus(tot, 2) + 'T00:00:00Z');
+    if (eigenTaakIds) {
+      pogBalkQ = pogBalkQ.in('taak_id', eigenTaakIds.length ? eigenTaakIds : ['00000000-0000-0000-0000-000000000000']);
+    }
+    const { data: pog, error: pogErr } = await pogBalkQ;
     if (pogErr) throw pogErr;
 
     const actiesPerDag = new Map();
@@ -206,8 +233,8 @@ export default async function handler(req, res) {
     }
 
     // En wat er ná de balk ligt: het getal onder de knop 'Later'.
-    const { count: laterCount, error: laterErr } = await alleenDaglijst(supabaseAdmin
-      .from('opvolging_taken').select('id', { count: 'exact', head: true }))
+    const { count: laterCount, error: laterErr } = await scoped(alleenDaglijst(supabaseAdmin
+      .from('opvolging_taken').select('id', { count: 'exact', head: true })))
       .eq('status', 'open').gt('due', tot);
     if (laterErr) throw laterErr;
 

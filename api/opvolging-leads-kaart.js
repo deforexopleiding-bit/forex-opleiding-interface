@@ -114,6 +114,9 @@ export default async function handler(req, res) {
     const rij = {
       lijst      : LIJST_LEADS,
       lead_id    : lead.id,
+      // Erf de eigenaar van de lead, zodat de leadkaart binnen de mentor-scope
+      // valt (RLS a1 + de eigenaar_id-filter op opvolging_taken).
+      eigenaar_id: lead.eigenaar_id || null,
       reden      : 'lead_bellen',
       bron       : 'lead',
       status     : 'open',
