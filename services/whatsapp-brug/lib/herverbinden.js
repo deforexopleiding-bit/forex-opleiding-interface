@@ -74,11 +74,15 @@ export function maakHerverbinder({
   // tijdslimiet stukliep. Zo kan de sessiebeheerder tellen hoe vaak de
   // bewaarde sessie het niet deed (zie lib/sessie.js).
   bijMislukt = () => {},
+  // Elke stap naar het logboek (lib/logboek.js): poging, mislukt, gelukt,
+  // opgegeven. Alleen soort en een korte reden.
+  bijStap = () => {},
   nu = () => Date.now(),
   tijdslimietMs = POGING_TIJDSLIMIET_MS,
 }) {
   let poging = 0;
   let handle = null;
+  const stap = (soort, reden) => { try { bijStap(soort, reden); } catch (_) { /* nooit de trap breken */ } };
   let bezig = false;
   // ── WAT ER TE ZIEN MOET ZIJN ─────────────────────────────────────────────
   // De herverbinder kon stilvallen zonder spoor. Deze drie dragen het verhaal
@@ -94,7 +98,10 @@ export function maakHerverbinder({
    *  losse storinkjes verspreid over een week en sluit hij af zonder reden. */
   function gelukt() {
     if (handle) { annuleer(handle); handle = null; }
-    if (poging > 0) log('[brug] weer verbonden na', poging, 'pogingen');
+    if (poging > 0) {
+      log('[brug] weer verbonden na', poging, 'pogingen');
+      stap('herverbinder_gelukt', 'na ' + poging + ' poging' + (poging === 1 ? '' : 'en'));
+    }
     poging = 0;
     bezig = false;
     laatsteFout = null;
@@ -116,6 +123,7 @@ export function maakHerverbinder({
       laatsteFout = 'opgegeven na ' + (poging - 1) + ' mislukte pogingen: ' + String(reden || 'onbekend');
       log('[brug]', poging - 1, 'pogingen mislukt — proces afsluiten voor een verse start');
       meld('brug_ververst', { pogingen: poging - 1, reden: String(reden || 'onbekend') });
+      stap('herverbinder_opgegeven', (poging - 1) + ' pogingen mislukt, laatste: ' + String(reden || 'onbekend'));
       // Afsluiten met een foutcode: systemd ziet een mislukking en start
       // opnieuw. Exit 0 zou bij sommige Restart=-standen juist NIET herstarten.
       beeindig(1);
@@ -124,6 +132,7 @@ export function maakHerverbinder({
 
     const wacht = wachttijdVoor(poging);
     log('[brug] verbinding verbroken (' + String(reden || 'onbekend') + ') — poging', poging, 'over', wacht / 1000, 's');
+    stap('herverbinder_poging', 'poging ' + poging + ' over ' + Math.round(wacht / 1000) + ' s (' + String(reden || 'onbekend') + ')');
     handle = plan(wacht, async () => {
       handle = null;
       laatstePogingIso = new Date(nu()).toISOString();
@@ -141,6 +150,7 @@ export function maakHerverbinder({
         bezig = false;
         laatsteFout = String(e?.message || e || 'onbekend');
         log('[brug] herverbinden faalde:', laatsteFout);
+        stap('herverbinder_mislukt', laatsteFout);
         try { await bijMislukt(e); } catch (_) { /* tellen mag de trap niet breken */ }
         verbroken('herverbinden faalde');
       }

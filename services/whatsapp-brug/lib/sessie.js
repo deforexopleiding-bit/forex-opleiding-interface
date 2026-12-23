@@ -29,7 +29,7 @@ const stempel = (ms) => new Date(ms).toISOString().replace(/[:.]/g, '-');
  * @param {string} p.sessiePad
  * @param {object} [p.fs]   { readdir, rename } — injecteerbaar voor tests
  */
-export function maakSessieBeheer({ sessiePad, fs = fsp, nu = () => Date.now(), log = () => {} }) {
+export function maakSessieBeheer({ sessiePad, fs = fsp, nu = () => Date.now(), log = () => {}, bijApart = () => {} }) {
   const pad = path.resolve(sessiePad || './.wwebjs_auth');
   let mislukteStarts = 0;
   let dood = null;               // { reden, sinds } zolang de sessie als dood geldt
@@ -67,6 +67,7 @@ export function maakSessieBeheer({ sessiePad, fs = fsp, nu = () => Date.now(), l
     }
     laatsteHernoeming = { naar: path.basename(naar), op: new Date(nu()).toISOString(), reden };
     log('[brug] sessie apart gezet (' + reden + ') — er komt een nieuwe QR');
+    try { bijApart(reden, path.basename(naar)); } catch (_) { /* alleen het logboek */ }
     return naar;
   }
 

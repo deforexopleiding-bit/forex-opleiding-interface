@@ -388,6 +388,9 @@
     laden: false, data: null, error: null,
     paneelOpen: false,
     qr: null, qrError: null, qrLaden: false,
+    // Staat 'Wat er gebeurde' open? In de staat, want het paneel wordt om de
+    // vijf seconden opnieuw getekend en een <details> klapt dan dicht.
+    logboekOpen: false,
   };
   // Handles apart van de staat: een timer is geen gegeven maar een ding dat
   // opgeruimd moet worden. Zie stopWaTimers().
@@ -1518,6 +1521,9 @@
 .opv table.tellers th{text-align:left;font-weight:600;color:var(--o-muted);padding:2px 6px 4px 0;font-size:11px}
 .opv table.tellers td{padding:3px 6px 3px 0;border-top:1px solid #f1f2f5;font-variant-numeric:tabular-nums}
 .opv table.tellers td:first-child{color:var(--o-muted)}
+.opv details.brugboek summary{cursor:pointer;list-style:revert}
+.opv details.brugboek table.tellers td:first-child{white-space:nowrap}
+.opv details.brugboek tr.rood td:nth-child(2){color:#b42318;font-weight:600}
 /* ── Het gesprekspaneel ────────────────────────────────────────────────────
    Zelfde scrim en dezelfde kop als het koppelpaneel, maar als vel dat van
    rechts inschuift: een gesprek lees je naast je lijst, niet er middenin. */
@@ -2320,7 +2326,9 @@
       '<div class="waregel"><span>Nummer</span><span>' + esc(s.nummer || '—') + '</span></div>' +
       '<div class="waregel"><span>Laatst iets gezien</span><span>' + esc(geledenTekst(d.laatste_actie)) + '</span></div>';
 
+    body += brugKoppelRegel(d);
     body += brugTellersBlok(d);
+    body += brugLogboekBlok(d, _wa.logboekOpen);
 
     if (s.verbonden) {
       body += '<div class="waklaar" style="margin-top:14px">&#10003; Gekoppeld' +
@@ -2362,6 +2370,64 @@
       '<p>' + esc(s.uitleg) + '</p></div>' +
       '<button class="x" onclick="window.__opvWaSluit()">&times;</button></div>' +
       '<div class="mb">' + body + '</div></div></div></div>';
+  }
+
+  // ── WAT ER GEBEURDE ──────────────────────────────────────────────────────
+  // Het logboek van de brug zelf (services/whatsapp-brug/lib/logboek.js): de
+  // laatste 60 gebeurtenissen, alleen tijd, soort en een korte reden. Bestaat
+  // sinds 23 december: bij de mislukte koppeling van 21 december was nergens
+  // te zien of de time-out vóór of ná de afmelding kwam zonder in te loggen op
+  // de VPS. Een oudere brug stuurt het niet mee; dan staat er niets.
+  const BRUG_LOGBOEK_LABELS = {
+    proces_start: 'Brug gestart', proces_stop: 'Brug gestopt', client_start: 'WhatsApp starten',
+    browser_dicht: 'Browser gesloten', qr: 'QR getoond', qr_genegeerd: 'QR van oude browser niet getoond',
+    loading_screen: 'Laden', authenticated: 'Aangemeld', change_state: 'Toestand', ready: 'Verbonden',
+    disconnected: 'Verbinding verbroken', auth_failure: 'Aanmelden mislukt', onverwacht: 'Onverwachte fout',
+    herverbinder_poging: 'Herverbinden gepland', herverbinder_mislukt: 'Herverbinden mislukt',
+    herverbinder_gelukt: 'Herverbinden gelukt', herverbinder_opgegeven: 'Herverbinden opgegeven',
+    herstel_uitgesteld: 'Herstel uitgesteld', wachthond_por: 'Wachthond grijpt in',
+    sessie_apart: 'Sessie apart gezet', afmelding: 'Afgemeld door WhatsApp',
+    koppelen_open: 'Koppelen begonnen', koppelen_dicht: 'Koppelen afgesloten', koppelen_verlopen: 'Koppelen duurde te lang',
+  };
+  const BRUG_LOGBOEK_ROOD = { disconnected: 1, auth_failure: 1, onverwacht: 1, herverbinder_mislukt: 1,
+    herverbinder_opgegeven: 1, afmelding: 1, koppelen_verlopen: 1, proces_stop: 1 };
+
+  function brugLogTijd(isoTxt) {
+    const d = new Date(isoTxt);
+    if (isNaN(d)) return '';
+    const vandaag = new Date();
+    const zelfdeDag = d.getFullYear() === vandaag.getFullYear() && d.getMonth() === vandaag.getMonth() && d.getDate() === vandaag.getDate();
+    const hms = [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, '0')).join(':');
+    return zelfdeDag ? hms : String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0') + ' ' + hms;
+  }
+
+  /** Eén regel boven de tellers als er nu gekoppeld wordt. */
+  function brugKoppelRegel(d) {
+    const k = d && d.koppelen;
+    if (!k || !k.loopt) return '';
+    return '<div class="ronde" style="margin-top:12px">Koppelen loopt sinds ' + esc(brugLogTijd(k.geopend_op)) +
+      (k.gescand ? ' &middot; er is gescand, WhatsApp synchroniseert' : '') +
+      '. Tot ' + Math.round((k.grens_s || 600) / 60) + ' minuten breekt de brug niets af.</div>';
+  }
+
+  function brugLogboekBlok(d, open) {
+    const lijst = d && Array.isArray(d.logboek) ? d.logboek : null;
+    if (!lijst) return '';
+    const rijen = lijst.slice().reverse().map((x) => {
+      const label = BRUG_LOGBOEK_LABELS[x.soort] || x.soort;
+      const n = x.n > 1 ? ' &times;' + x.n : '';
+      const tot = x.n > 1 && x.tot ? ' – ' + esc(brugLogTijd(x.tot)) : '';
+      return '<tr' + (BRUG_LOGBOEK_ROOD[x.soort] ? ' class="rood"' : '') + '><td>' + esc(brugLogTijd(x.t)) + tot + '</td>' +
+        '<td>' + esc(label) + n + '</td><td>' + esc(x.reden || '') + '</td></tr>';
+    }).join('');
+    return '<details class="tellerblok brugboek"' + (open ? ' open' : '') +
+      ' ontoggle="window.__opvWaLogboek && window.__opvWaLogboek(this.open)">' +
+      '<summary class="tellerkop">Wat er gebeurde (' + lijst.length + ')</summary>' +
+      (lijst.length
+        ? '<table class="tellers"><tr><th>tijd</th><th>wat</th><th>reden</th></tr>' + rijen + '</table>' +
+          '<div class="ronde zacht">Nieuwste bovenaan. Alleen tijd, soort en reden — nooit een nummer of bericht.</div>'
+        : '<div class="ronde zacht">Nog niets gebeurd sinds het logboek bestaat.</div>') +
+      '</details>';
   }
 
   /**
@@ -5789,6 +5855,8 @@
     herstelWaTimers();
   };
 
+  window.__opvWaLogboek = (open) => { _wa.logboekOpen = !!open; };
+
   window.__opvWaSluit = () => {
     _wa.paneelOpen = false;
     _wa.qr = null; _wa.qrError = null;
@@ -5828,7 +5896,7 @@
 
   // Voor de console én voor tests/opvolging-whatsapp-koppel.test.js: de twee
   // besluiten zijn zo na te slaan zonder het scherm te hoeven bedienen.
-  window.__opvWaHelpers = { beschrijfWaStatus, bepaalWaTimers, bepaalTimerActie, toonNummer, geledenTekst, brugTellersBlok };
+  window.__opvWaHelpers = { beschrijfWaStatus, bepaalWaTimers, bepaalTimerActie, toonNummer, geledenTekst, brugTellersBlok, brugLogboekBlok, brugKoppelRegel };
   // Het handmatige moment en de uitleg bij een lege dag, getest in
   // tests/opvolging-eigen-moment.test.js tegen dit bestand zelf.
   window.__opvEigenMomentHelpers = { legeDagUitleg, laatsteVrijeDag, eigenMomentBlok, EIGEN_TIJDEN };

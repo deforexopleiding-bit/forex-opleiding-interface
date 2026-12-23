@@ -49,13 +49,17 @@ export const WACHTHOND_STILTE_MS = 240000;
  * @param {object} p
  * @param {boolean} p.verbonden
  * @param {boolean} p.heeftQr        staat er een QR klaar om te scannen?
+ * @param {boolean} [p.koppelen]     loopt het koppelvenster? Zie lib/koppelvenster.js.
  * @param {object}  p.herverbinden   stand() van de herverbinder
  * @param {number}  p.stilMs         hoe lang er niets meer gebeurd is
  * @param {number}  [p.stilteMs]     de drempel
  * @returns {{actie:'niets'|'porren', reden:string}}
  */
-export function beoordeelWachthond({ verbonden, heeftQr, herverbinden, stilMs, stilteMs = WACHTHOND_STILTE_MS }) {
+export function beoordeelWachthond({ verbonden, heeftQr, koppelen = false, herverbinden, stilMs, stilteMs = WACHTHOND_STILTE_MS }) {
   if (verbonden) return { actie: 'niets', reden: 'verbonden' };
+  // Na de scan is er een tijd géén bruikbare QR meer en nog geen verbinding.
+  // Dat is koppelen, geen stilte: porren zou de browser afbreken.
+  if (koppelen) return { actie: 'niets', reden: 'koppelen loopt' };
   // Een QR is geen storing maar een uitnodiging: er wordt op een mens gewacht.
   // Porren zou de code onder zijn handen vandaan verversen.
   if (heeftQr) return { actie: 'niets', reden: 'wacht op scan' };
@@ -93,6 +97,7 @@ export function maakWachthond({
       oordeel = beoordeelWachthond({
         verbonden   : s.verbonden === true,
         heeftQr     : !!s.heeftQr,
+        koppelen    : s.koppelen === true,
         herverbinden: s.herverbinden || {},
         stilMs      : Number.isFinite(laatste) ? nu() - laatste : -1,
         stilteMs,

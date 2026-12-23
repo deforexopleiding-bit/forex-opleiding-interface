@@ -9,6 +9,11 @@ function lees(naam, standaard = '') {
   return v == null || v === '' ? standaard : String(v).trim();
 }
 
+function begrens(n, min, max, standaard) {
+  if (!Number.isFinite(n)) return standaard;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 export function laadConfig() {
   const fouten = [];
 
@@ -42,6 +47,14 @@ export function laadConfig() {
     // sessiemap; zie lib/kaartbestand.js.
     kaartPad       : lees('NUMMERKAART_PAD') || null,
     chromiumPad    : lees('CHROMIUM_PAD') || null,
+    // Hoe lang whatsapp-web.js mag wachten tot WhatsApp Web geladen is en tot
+    // het koppelen/synchroniseren voorbij is (Client-optie authTimeoutMs). De
+    // standaard van de bibliotheek is 30 s; na een scan duurt dat vaak langer,
+    // en dan liep inject() stuk op 'Waiting failed: 30000ms exceeded'.
+    // Zie lib/koppelvenster.js. Begrensd tussen 30 s en 15 min.
+    authTimeoutMs  : begrens(Number(lees('BRUG_AUTH_TIMEOUT_MS', '180000')), 30000, 900000, 180000),
+    // Het logboek op schijf (lib/logboek.js). Leeg = naast de sessiemap.
+    logboekPad     : lees('LOGBOEK_PAD') || null,
   };
 
   if (fouten.length) {

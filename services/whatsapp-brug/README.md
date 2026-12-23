@@ -1,5 +1,52 @@
 # WhatsApp-brug
 
+## 23 december 2026 — waarom het koppelen op 21 december mislukte
+
+**Gelezen in whatsapp-web.js 1.34.8 (`src/Client.js`).** Na het scannen
+herlaadt WhatsApp Web de pagina. De `framenavigated`-handler roept dan opnieuw
+`inject()` aan, en die wacht met `waitForFunction` tot `Socket.state` niet meer
+`OPENING`/`UNLAUNCHED`/`PAIRING` is. De grens is `authTimeoutMs`, standaard
+**30 s**, en wij zetten niets. Duurt het koppelen of de eerste synchronisatie
+langer, dan:
+
+1. gooit dat `Waiting failed: 30000ms exceeded` in een async handler zonder
+   catch → `unhandledRejection`;
+2. worden de listeners voor `authenticated`/`ready` op de nieuwe pagina niet
+   meer gezet (die stap komt ná de wachttijd) — de client komt dus nooit meer
+   op `ready`;
+3. koos `lib/onverwacht.js` 'herstel' (browserfout, niet verbonden), en deed de
+   herverbinder vijf seconden later `client.destroy()` — midden in het koppelen.
+
+Daarnaast: na een LOGOUT hernoemde `BewaarAuth.logout()` de sessiemap terwijl
+Chromium er nog in draaide, waarna de bibliotheek in dézelfde browser opnieuw
+injecteerde. De QR daarna kwam uit een browser die in de `.dood-`-map schreef.
+
+Welke van de twee op 21 december eerst kwam (de time-out of de LOGOUT) is met
+wat er toen gelogd werd niet meer vast te stellen. Daarvoor is er nu het
+logboek.
+
+**Wat er nu anders is.**
+
+| | |
+|---|---|
+| **authTimeoutMs** | 180 s (env `BRUG_AUTH_TIMEOUT_MS`, begrensd 30 s – 15 min). De herverbinder wacht per poging 60 s langer dan dat. |
+| **Koppelvenster** (`lib/koppelvenster.js`) | Van de eerste QR tot `ready`, `disconnected` of `auth_failure`, max 10 min. Daarbinnen breekt niets de browser af: geen herstel na een browserfout of time-out, geen por van de wachthond, geen herverbinding na een mislukte start. Na 10 min zonder `ready`: herstellen als er gescand is of iets onderdrukt werd; stond er alleen een QR, dan blijft die staan. |
+| **LOGOUT** | `logout()` doet niets meer met de map (markeert de sessie dood). Een QR uit die oude browser wordt niet getoond. De herverbinder doet daarna: browser dicht → map apart (hernoemd) → verse browser met lege map → QR. |
+| **Logboek** (`lib/logboek.js`) | De laatste 60 gebeurtenissen (tijd, soort, korte reden; nooit een nummer of tekst): QR, laden %, toestand, aangemeld, verbonden, verbroken + reden, onverwachte fout + gekozen actie, herverbinder, wachthond, sessie apart, proces start/stop (met SIGTERM). In `/status` als `logboek`, in het CRM-venster WhatsApp-brug onder **Wat er gebeurde**, en op schijf (`brug-logboek.json` naast de sessiemap, of `LOGBOEK_PAD`) zodat een herstart het niet wist. |
+
+**Een proces dat stopt zonder `proces_stop` in het logboek** werd hard gestopt
+(kill -9, OOM-killer bij `MemoryMax=1500M`, reboot). Staat er `SIGTERM ontvangen`,
+dan kwam het van systemd: `systemctl restart`, of een pakketupdate die de service
+herstart.
+
+**Bijwerken op de VPS.** Vervang `server.js` en `lib/` (nieuw: `logboek.js`,
+`koppelvenster.js`), plus `.env.example` ter referentie. Geen nieuwe
+afhankelijkheden: `npm install` is niet nodig.
+
+```bash
+sudo systemctl restart whatsapp-brug
+```
+
 ## 21 december 2026 — afgemeld, vijf weken stil, en wat er nu anders is
 
 **Wat er gebeurde.** Op 17 november, vijf minuten na het koppelen, vroeg de brug
