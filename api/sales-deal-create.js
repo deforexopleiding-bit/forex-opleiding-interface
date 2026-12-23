@@ -8,6 +8,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope } from './_lib/leadpot-scope.js';
 import { getActiveToken } from './_lib/teamleader-token.js';
 import { pushQuotationToTl } from './_lib/teamleader-quotation.js';
 import { assertStartDateNotTooEarly, assertDateNotInPast } from './_lib/onboarding-start-date.js';
@@ -27,6 +28,12 @@ export default async function handler(req, res) {
   if (!(await requirePermission(req, 'sales.deal.create'))) {
     return res.status(403).json({ error: 'Geen rechten (sales.deal.create)' });
   }
+
+  // Leadpot: dit endpoint muteert geen lead en wordt daarom NIET geweigerd. Wel
+  // mag een mentor (ook mentor+sales) alleen setter-attributie afleiden uit zijn
+  // EIGEN bronlead. Bij een niet-eigen source_lead_id slaan we de lead-lookup
+  // over (geen kruis-lead-lezing); de deal wordt gewoon vastgelegd.
+  const { uid: scopeUid, mentorScoped } = await leadpotScope(req);
 
   const body = req.body || {};
   const { customer_data = {}, deal_data = {}, products = [],
@@ -218,13 +225,20 @@ export default async function handler(req, res) {
     }
 
     let resolvedSetter = emptyToNull(deal_data.setter_user_id);
-    // Stap 2: via source_lead_id.
+    // Stap 2: via source_lead_id. Leadpot: een mentor mag alleen attribueren via
+    // zijn EIGEN bronlead. We lezen eerst alleen de eigenaar; is de lead niet van
+    // de mentor, dan slaan we de attributie-lookup over (geen kruis-lead-lezing).
     if (!resolvedSetter && deal_data.source_lead_id) {
       try {
-        const { data: lead } = await supabaseAdmin
-          .from('leads').select('email, telefoon').eq('id', deal_data.source_lead_id).maybeSingle();
-        if (lead?.email)    resolvedSetter = await _resolveByEmail(String(lead.email).trim().toLowerCase());
-        if (!resolvedSetter && lead?.telefoon) resolvedSetter = await _resolveByPhone(lead.telefoon);
+        const { data: leadEig } = await supabaseAdmin
+          .from('leads').select('eigenaar_id').eq('id', deal_data.source_lead_id).maybeSingle();
+        const magAttribueren = leadEig && (!mentorScoped || leadEig.eigenaar_id === scopeUid);
+        if (magAttribueren) {
+          const { data: lead } = await supabaseAdmin
+            .from('leads').select('email, telefoon').eq('id', deal_data.source_lead_id).maybeSingle();
+          if (lead?.email)    resolvedSetter = await _resolveByEmail(String(lead.email).trim().toLowerCase());
+          if (!resolvedSetter && lead?.telefoon) resolvedSetter = await _resolveByPhone(lead.telefoon);
+        }
       } catch (e) {
         console.warn('[sales-deal-create] setter-lookup lead (soft):', e?.message || e);
       }
