@@ -74,6 +74,8 @@ export const RECHTEN = {
   opvolgen: ['admin', 'administratie'],      // afvinken · gecheckt · notitie · regeling · afsluiten
   //  Status corrigeren (13 nov 2026): een verkeerde klik terugzetten. Met reden en logboekregel.
   corrigeren: ['admin', 'administratie', 'hoofdmentor'],
+  //  Klaarmaken (22 dec 2026): stopt abonnementen, crediteert en maakt een concept. Enkel admin.
+  klaarmaken: ['admin'],
 };
 
 export const ACTIE_RECHT = {
@@ -88,6 +90,9 @@ export const ACTIE_RECHT = {
   regeling: 'opvolgen',
   afsluiten: 'opvolgen',
   corrigeer: 'corrigeren',
+  klaar_plan: 'lezen',
+  klaar_stap: 'klaarmaken',
+  klaar_dossier: 'opvolgen',
 };
 
 export function magActie(rollen = [], actie) {

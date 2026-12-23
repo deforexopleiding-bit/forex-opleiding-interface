@@ -742,6 +742,15 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   "Status gecorrigeerd: X → Y. reden", afvinklijst volgt (Bij incasso = dossier_verstuurd gezet; terug naar Doorgezet/Mag
   naar incasso = dat vinkje weg). Terug naar bij_incasso = sinds incasso_sinds (de tussenstap was een vergissing). Een
   (te vroeg) gesloten traject wordt heropend, nooit een tweede gemaakt. Pipeline volgt zoals kies_fase.
+  MAAK KLAAR VOOR INCASSO (22 dec 2026, Maxim): knop in het LMS (ENKEL admin, recht `klaarmaken`), regels puur in
+  `api/_lib/incasso-klaarmaken.js`, IO in `-server.js`, Teamleader in `-tl.js`. Acties op `api/lms-incasso.js`: `klaar_plan`
+  (alleen lezen: bedragen, blokkades, waarschuwingen, herroeping ≤14 d na tekenen) → `klaar_stap` abonnementen → crediteren →
+  factuur (vaste volgorde, fase doorgezet verplicht, herhalen tot `nog` 0, hervatbaar; claim `checklist.restfactuur_claim` =
+  nooit twee facturen). De factuur is ALTIJD een concept: boeken doet een mens. `klaar_dossier` = één PDF (overzicht +
+  LMS-gebruik, factuur, offerte, brieven; `incasso-dossier-bureau.js`), signed URL 10 min, nooit verstuurd. De vinkjes bureau/
+  abonnement/facturen/restfactuur worden AFGELEID (`stappenStand` → `stappen` per rij); enkel dossier_verstuurd klikt een mens.
+  Een abonnement `soort='incasso_regeling'` wordt NOOIT gestopt en is geen fout; rijen in fase regeling dragen `regeling`
+  (termijnen, ontvangen, achterstand, verschil met de vordering) → LMS-tab Regelingen incasso.
 - Brieven van het bord ↔ Wanbetalers › Brieven (16 nov 2026, Maxim) — het CRM maakt de brieven (dunning_briefs,
   `generatePreBriefForCustomer`) en is de ENIGE bron voor "verstuurd". Brief 1 = tussenbrief (incasso_tussen_*), brief 2 =
   pre-incassobrief (incasso_pre_*). Koppeling = `dunning_briefs.lms_dossier_id` + `lms_brief_nr` (migratie

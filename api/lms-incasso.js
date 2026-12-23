@@ -14,7 +14,9 @@
 // api/_lib/incasso-traject.js (RECHTEN).
 //
 // Regels + fases: api/_lib/incasso-traject.js. IO: api/_lib/incasso-traject-server.js.
-// Teamleader wordt hier NOOIT gewijzigd en er vertrekt geen mail of brief.
+// Er vertrekt hier nooit een mail of brief. Teamleader wijzigt ENKEL bij de actie
+// klaar_stap ("Maak klaar voor incasso", 22 dec 2026, enkel admin): abonnementen
+// stoppen, open facturen crediteren, één conceptfactuur (incasso-klaarmaken-server.js).
 
 import { machineToegang } from './lms-onboarding-sessie.js';
 import { supabaseAdmin } from './supabase.js';
@@ -47,7 +49,13 @@ export function maakHandler(deps = {}) {
         const motor = deps.motor !== undefined ? deps.motor
           : async ({ customerId }) => (await import('./_lib/mentor-ledger-engine.js')).releaseProportionalForPaidAmount({ customerId });
         const pijp = deps.pipeline !== undefined ? deps.pipeline : await import('./_lib/dunning-pipeline.js');
+        const klaar = /^klaar_/.test(String(b.actie || '')) || b.item === 'dossier_verstuurd';
+        const tl = !klaar ? null : deps.tl || await import('./_lib/incasso-klaarmaken-tl.js');
+        const ghl = klaar ? deps.ghl || ((id) => leesGhlBetaald(id)) : null;
         const uit = await voerIncassoActieUit({
+          ghl, tlStop: tl?.tlStop, crediteer: tl?.crediteer, maakFactuur: tl?.maakFactuur,
+          bureauVoorLand: async (land) => (await crm.from('dunning_incasso_bureaus').select('id, country').eq('is_active', true).eq('country', land).limit(1)).data?.[0]?.id || null,
+          maakDossier: async (x) => (await import('./_lib/incasso-dossier-bureau.js')).maakBureauDossier({ crm, lms: deps.lms !== undefined ? deps.lms : getDfoLmsClient(), ghl, tlPdf: tl.tlPdf }, x),
           crm,
           zetStatus: deps.zetStatus || zetStatus,
           motor,
