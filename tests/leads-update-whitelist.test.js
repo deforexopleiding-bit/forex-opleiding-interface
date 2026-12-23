@@ -44,14 +44,28 @@ test('notitie > 10000 chars: wordt getruncated', () => {
   assert.equal(r.patch.notitie.length, 10000);
 });
 
-test('eigenaar_id UUID wordt bewaard', () => {
+// ── eigenaar_id MAG HIER NIET MEER ──────────────────────────────────────────
+// Eigenaar wijzigen gaat via api/leads-eigenaar-verzetten.js (admin, gelogd).
+// In leads-update belandt eigenaar_id in `rejected` en wijzigt hij niets.
+
+test('eigenaar_id UUID → NIET in patch, wel in rejected', () => {
   const r = buildLeadUpdatePatch({ eigenaar_id: '11111111-2222-3333-4444-555555555555' });
-  assert.equal(r.patch.eigenaar_id, '11111111-2222-3333-4444-555555555555');
+  assert.equal(r.patch.eigenaar_id, undefined, 'eigenaar_id mag niet in de patch');
+  assert.ok(r.rejected.includes('eigenaar_id'), 'eigenaar_id moet in rejected staan');
+  assert.equal(r.error, undefined, 'geen error, alleen stil weigeren');
 });
 
-test('eigenaar_id NULL/leeg wordt NULL (toewijzing weghalen)', () => {
-  assert.equal(buildLeadUpdatePatch({ eigenaar_id: null }).patch.eigenaar_id, null);
-  assert.equal(buildLeadUpdatePatch({ eigenaar_id: '' }).patch.eigenaar_id, null);
+test('eigenaar_id NULL → NIET in patch, wel in rejected (geen error)', () => {
+  const r = buildLeadUpdatePatch({ eigenaar_id: null });
+  assert.equal(r.patch.eigenaar_id, undefined);
+  assert.ok(r.rejected.includes('eigenaar_id'));
+  assert.equal(r.error, undefined);
+});
+
+test('eigenaar_id naast status → alleen status komt door', () => {
+  const r = buildLeadUpdatePatch({ status: 'opgevolgd', eigenaar_id: 'abc' });
+  assert.deepEqual(r.patch, { status: 'opgevolgd' });
+  assert.ok(r.rejected.includes('eigenaar_id'));
 });
 
 // ── HARDE WHITELIST — vastleg-velden ────────────────────────────────────────
@@ -126,9 +140,11 @@ test('notitie als object → error', () => {
   assert.match(r.error, /notitie/);
 });
 
-test('eigenaar_id als getal → error', () => {
+test('eigenaar_id als getal → geen error, in rejected (whitelist weigert stil)', () => {
   const r = buildLeadUpdatePatch({ eigenaar_id: 42 });
-  assert.match(r.error, /eigenaar_id/);
+  assert.equal(r.error, undefined);
+  assert.ok(r.rejected.includes('eigenaar_id'));
+  assert.equal(r.patch.eigenaar_id, undefined);
 });
 
 // ── Defensive ──────────────────────────────────────────────────────────────

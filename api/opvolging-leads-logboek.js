@@ -7,6 +7,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 import { leesLeadkaarten, leesTellingen } from './_lib/opvolging-leads-data.js';
 import { bouwLogboek } from './_lib/opvolging-leads-logboek.js';
 import { dagInZone, dagenTussen } from './_lib/opvolging-leads-pot.js';
@@ -35,7 +36,9 @@ export default async function handler(req, res) {
 
   try {
     const meldingen = [];
-    const kaarten = await leesLeadkaarten(supabaseAdmin);
+    // Leadpot-mentor: alleen kaarten van eigen leads.
+    const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+    const kaarten = await leesLeadkaarten(supabaseAdmin, scopeEigenaarId);
     const tel = await leesTellingen(supabaseAdmin, kaarten, nuMs, meldingen);
     const hist = new Map([...tel.entries()].map(([id, t]) => [id, (t && t.pogingen) || []]));
     const uit = bouwLogboek({ kaarten, histPerKaart: hist, dag });

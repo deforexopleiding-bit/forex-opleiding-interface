@@ -1,21 +1,28 @@
 // api/_lib/leads-update-whitelist.js
 // Pure helper: bouw een veilige UPDATE-payload voor leads. HARDE whitelist —
-// alleen status/notitie/eigenaar_id komen door, ongeacht wat er in de body
-// zit. Vastleg-velden (kwalificatie/score/drempel/afwijzer/antwoorden) worden
-// STIL genegeerd. Geen Supabase, geen HTTP.
+// alleen status/notitie komen door, ongeacht wat er in de body zit.
+// Vastleg-velden (kwalificatie/score/drempel/afwijzer/antwoorden) worden STIL
+// genegeerd. Geen Supabase, geen HTTP.
+//
+// eigenaar_id staat BEWUST NIET meer in de whitelist: de eigenaar van een lead
+// wijzigen (ook de eerste toewijzing met de hand) mag alleen een admin en gaat
+// via api/leads-eigenaar-verzetten.js → DB-functie verzet_lead_eigenaar
+// (gelogd in lead_eigenaar_audit, DB-guard trg_leadpot_eigenaar_guard). Komt
+// eigenaar_id toch in de body, dan belandt hij in `rejected` (gelogd) en wordt
+// genegeerd — hij wijzigt niets.
 
 const ALLOWED_STATUS = new Set(['nieuw', 'opgevolgd', 'gewonnen', 'verloren']);
 
 /**
  * Bouwt de UPDATE-payload op basis van een request-body. Retourneert:
- *   { patch: {status?, notitie?, eigenaar_id?}, error?: string, rejected: string[] }
+ *   { patch: {status?, notitie?}, error?: string, rejected: string[] }
  *
- * - Onbekende/vastleg-velden komen NIET in patch (worden in `rejected` gelogd
- *   voor audit-doel maar niet als error — dat matcht "hard weigeren zonder
- *   crashen"; de audit-log kan gebruikt worden om misbruik te detecteren).
+ * - Onbekende/vastleg-velden (incl. eigenaar_id) komen NIET in patch (worden in
+ *   `rejected` gelogd voor audit-doel maar niet als error — dat matcht "hard
+ *   weigeren zonder crashen"; de audit-log kan gebruikt worden om misbruik te
+ *   detecteren).
  * - `status` moet in ALLOWED_STATUS zitten of er komt een error.
  * - `notitie` mag NULL/'' zijn (leegmaken toegestaan) of string.
- * - `eigenaar_id` mag NULL zijn (toewijzing weghalen) of een niet-lege string.
  * - Patch mag leeg zijn (dan is er niks te wijzigen — caller kan besluiten
  *   200 OK terug te geven of een "no-op"-melding).
  *
@@ -27,8 +34,8 @@ export function buildLeadUpdatePatch(body) {
   const rejected = [];
   const src = body && typeof body === 'object' ? body : {};
 
-  // ── Whitelist keys ──
-  const ALLOWED_KEYS = new Set(['status', 'notitie', 'eigenaar_id', 'id']);
+  // ── Whitelist keys ── (eigenaar_id BEWUST niet: zie bestandskop)
+  const ALLOWED_KEYS = new Set(['status', 'notitie', 'id']);
   for (const k of Object.keys(src)) {
     if (!ALLOWED_KEYS.has(k)) rejected.push(k);
   }
@@ -57,17 +64,9 @@ export function buildLeadUpdatePatch(body) {
     }
   }
 
-  // ── eigenaar_id ──
-  if (Object.prototype.hasOwnProperty.call(src, 'eigenaar_id')) {
-    const e = src.eigenaar_id;
-    if (e === null || e === '') {
-      patch.eigenaar_id = null;
-    } else if (typeof e === 'string' && e.trim().length > 0) {
-      patch.eigenaar_id = e.trim();
-    } else {
-      return { patch: {}, error: 'eigenaar_id moet UUID-string of NULL zijn', rejected };
-    }
-  }
+  // ── eigenaar_id ── bewust NIET verwerkt: eigenaar wijzigen gaat via
+  // api/leads-eigenaar-verzetten.js (admin, gelogd). Zit hij toch in de body,
+  // dan staat hij al in `rejected` (hierboven) en wordt hij genegeerd.
 
   return { patch, rejected };
 }

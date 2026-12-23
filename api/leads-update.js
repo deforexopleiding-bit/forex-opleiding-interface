@@ -1,6 +1,11 @@
 // api/leads-update.js
-// POST { id, status?, notitie?, eigenaar_id? } → wijzig alleen die 3 velden.
+// POST { id, status?, notitie? } → wijzig alleen die velden.
 // Permission: leads.update.
+//
+// eigenaar_id kan hier NIET meer gewijzigd worden: de eigenaar van een lead
+// verzetten (ook de eerste toewijzing met de hand) mag alleen een admin en
+// gaat via api/leads-eigenaar-verzetten.js. eigenaar_id in de body wordt
+// genegeerd (belandt in `rejected`).
 //
 // KRITIEK: server-side whitelist via buildLeadUpdatePatch(). Vastleg-velden
 // (kwalificatie, score, drempel, afwijzer, antwoorden) worden HARD genegeerd

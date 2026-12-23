@@ -21,6 +21,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 import { telefoonNlBe } from './_lib/phone-e164.js';
 import { alleenLeadlijst, LIJST_LEADS } from './_lib/opvolging-lijst.js';
 import {
@@ -72,6 +73,19 @@ export default async function handler(req, res) {
   if (!UUID_RE.test(leadId)) return res.status(400).json({ error: 'lead_id ontbreekt of is ongeldig' });
 
   try {
+    // Leadpot-mentor: alleen een eigen lead mag een kaart krijgen. Check vóór
+    // alles (ook vóór de idempotente teruggave), zodat een mentor geen
+    // andermans lead kan aftasten. 404 i.p.v. 403: bestaan niet onthullen.
+    const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+    if (scopeEigenaarId) {
+      const { data: eig, error: eErr } = await supabaseAdmin
+        .from('leads').select('eigenaar_id').eq('id', leadId).maybeSingle();
+      if (eErr) throw new Error('eigenaar lezen: ' + eErr.message);
+      if (!eig || eig.eigenaar_id !== scopeEigenaarId) {
+        return res.status(404).json({ error: 'Deze lead bestaat niet (meer).' });
+      }
+    }
+
     const bestaand = await zoekKaart(leadId);
     if (bestaand.lopend) {
       return res.status(200).json({ ok: true, taak_id: bestaand.lopend.id, bestond: true, taak: bestaand.lopend });

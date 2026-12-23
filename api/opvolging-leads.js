@@ -21,6 +21,7 @@
 
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
+import { leadpotScope, scopeFilterEigenaar } from './_lib/leadpot-scope.js';
 import { laadLeadsOverzicht } from './_lib/opvolging-leads-data.js';
 import { POTTEN } from './_lib/opvolging-leads-pot.js';
 import { isLijstId } from './_lib/opvolging-leads-lijsten.js';
@@ -47,7 +48,9 @@ export default async function handler(req, res) {
   if (pot === 'lijst' && !isLijstId(lijstId)) return res.status(400).json({ error: 'onbekende lijst' });
 
   try {
-    const o = await laadLeadsOverzicht(supabaseAdmin, Date.now(), { lijstId });
+    // Leadpot-mentor ziet alleen eigen leads; alle anderen alles (null = geen scoping).
+    const scopeEigenaarId = scopeFilterEigenaar(await leadpotScope(req));
+    const o = await laadLeadsOverzicht(supabaseAdmin, Date.now(), { lijstId, scopeEigenaarId });
     const basis = {
       pot,
       vandaag: o.vandaag,
