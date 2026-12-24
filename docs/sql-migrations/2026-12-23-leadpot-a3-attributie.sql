@@ -75,7 +75,7 @@ begin
   end loop;
   return v_code;
 end $$;
-revoke all on function public.genereer_leadpot_code(int) from public;
+revoke all on function public.genereer_leadpot_code(int) from public, anon, authenticated;
 grant execute on function public.genereer_leadpot_code(int) to service_role;
 
 -- Seed: 1 code per actieve mentor die NIET op de uitsluitlijst staat (de 6 echte).
@@ -160,7 +160,7 @@ begin
     'eigenaar_naam', v_naam
   );
 end $$;
-revoke all on function public.koppel_leadpot_attributie(uuid,text,text,text) from public;
+revoke all on function public.koppel_leadpot_attributie(uuid,text,text,text) from public, anon, authenticated;
 grant execute on function public.koppel_leadpot_attributie(uuid,text,text,text) to service_role;
 
 -- 6) Telefoon-lookup voor dedup (handmatig toevoegen + link).
@@ -176,7 +176,7 @@ begin
   if not found then return jsonb_build_object('bestaat', false); end if;
   return jsonb_build_object('bestaat', true, 'lead_id', v.id, 'email', v.email, 'eigenaar_id', v.eigenaar_id);
 end $$;
-revoke all on function public.zoek_lead_op_telefoon(text) from public;
+revoke all on function public.zoek_lead_op_telefoon(text) from public, anon, authenticated;
 grant execute on function public.zoek_lead_op_telefoon(text) to service_role;
 
 commit;
