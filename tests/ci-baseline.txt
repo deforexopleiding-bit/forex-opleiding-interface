@@ -1,0 +1,46 @@
+# tests/ci-baseline.txt — bekende, nog niet gerepareerde falende testbestanden.
+#
+# Deze lijst is de baseline voor de test-CI (zie .github/workflows/tests.yml en
+# tests/ci-check-baseline.mjs). De poortwachter faalt zodra er een testbestand
+# faalt dat HIER NIET in staat. Zo komen er geen nieuwe kapotte tests meer bij.
+#
+# Dit zijn fouten die al bestonden vóór de leadpot-privacy-wijziging (gemeten op
+# commit 102f96a0, de ouder van #2014). Ze horen los te worden afgebouwd in
+# aparte PR's: repareer de test of de code en haal het bestand hier weg. Voeg
+# NOOIT zomaar een nieuw bestand toe om de CI groen te krijgen.
+#
+# Regels: een relatief pad per regel (forward slashes). Lege regels en regels
+# die met # beginnen worden genegeerd.
+#
+# Stand: 30 bestanden (24 dec 2026).
+
+tests/aanmeldingen-per-funnel.test.js
+tests/automation-sectie.test.js
+tests/commissie-toewijzing-core.test.js
+tests/contentmachine-generator.test.js
+tests/contentmachine-weekeditie.test.js
+tests/factuurstand-spiegel.test.js
+tests/funnel-splits.test.js
+tests/gesprekken-leesstand.test.js
+tests/ghl-import.test.js
+tests/hlms-student-gewijzigd-op.test.js
+tests/inbox-verzenden-gelijk.test.js
+tests/iris-belrij-bronnen.test.js
+tests/iris-belrij-voortgang-en-bellen.test.js
+tests/iris-richting-uit-niet-out.test.js
+tests/iris-venster-alleen-whatsapp.test.js
+tests/iris-werkbak.test.js
+tests/lab-aanmelding.test.js
+tests/onboarding-backoffice.test.js
+tests/onboarding-link.test.js
+tests/onboarding-lms-backfill-geen-post.test.js
+tests/onboarding-spiegel.test.js
+tests/opvolging-belpogingen-bij-call.test.js
+tests/opvolging-dagbeeld-view.test.js
+tests/opvolging-lijstfilter.test.js
+tests/softphone-hoorbaar-overgaan.test.js
+tests/webinar-opvolging.test.js
+tests/whatsapp-brug-koppelen.test.js
+tests/whatsapp-brug-lid-wegen.test.js
+tests/whatsapp-brug-opzoeker.test.js
+tests/whatsapp-brug-sessie-herstel.test.js

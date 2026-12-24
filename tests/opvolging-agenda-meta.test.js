@@ -9,6 +9,7 @@
 //   · telPogingen telt één WhatsApp
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -186,6 +187,7 @@ async function laad(db, { template, brug, meta }) {
     resolveAgendaLijn: async () => '1098765432',
     leesTemplate: async () => template,
   } });
+  stubLeadpotScope(mock);
   return (await import(url('api/opvolging-agenda-doorsturen.js') + '?t=' + Math.random())).default;
 }
 const res = () => { const u = {}; return { setHeader() {}, status(c) { u.code = c; return this; }, json(b) { u.body = b; return this; }, u }; };

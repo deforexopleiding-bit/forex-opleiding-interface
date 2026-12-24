@@ -36,6 +36,7 @@
 // regel te voldoen waar hij al aan voldeed.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -262,6 +263,7 @@ async function laadTaken(rijen, opzet) {
       checkPermissionOrDeny: async () => true,
     },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url('api/opvolging-taken.js') + '?t=' + Math.random());
   return { handler: mod.default, admin };
 }

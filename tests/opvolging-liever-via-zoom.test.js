@@ -24,6 +24,7 @@
 //     NIET op afgaan.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -128,6 +129,7 @@ async function laadAgenda({ rijen = {}, boekFaalt = null, komtNiet = 'bijgewerkt
       LIEVER_ZOOM_MARKER: '[liever-zoom]',
     },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url('api/opvolging-agenda.js') + '?t=' + Math.random());
   return { handler: mod.default, admin, geboekt, afgemeld };
 }

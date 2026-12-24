@@ -23,6 +23,7 @@
 //   · Een lege dag zegt waarom hij leeg is. Nooit meer een stil '—'.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
@@ -233,6 +234,7 @@ async function laadAgenda({ rijen = {}, leesFaalt = false } = {}) {
       mapGhlError: (s) => `GHL-fout ${s}`,
     },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url('api/opvolging-agenda.js') + '?t=' + Math.random());
   return { handler: mod.default, admin, geboekt, verzet };
 }

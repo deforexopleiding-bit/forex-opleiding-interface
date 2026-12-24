@@ -4,6 +4,7 @@
 // bericht zonder link, en de kaart verandert pas na een geslaagde verzending.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -136,6 +137,7 @@ async function laad(db, brug) {
   mock.module(url('api/_lib/requirePermission.js'), { namedExports: { requirePermission: async () => true } });
   mock.module(url('api/_lib/opvolging-brug-ververs.js'), { namedExports: { brugLeadlijstVerversen: async () => ({ ok: false }) } });
   mock.module(url('api/_lib/whatsapp-brug-client.js'), { namedExports: { brugFetch: brug } });
+  stubLeadpotScope(mock);
   return (await import(url('api/opvolging-agenda-doorsturen.js') + '?t=' + Math.random())).default;
 }
 const res = () => { const u = {}; return { setHeader() {}, status(c) { u.code = c; return this; }, json(b) { u.body = b; return this; }, u }; };

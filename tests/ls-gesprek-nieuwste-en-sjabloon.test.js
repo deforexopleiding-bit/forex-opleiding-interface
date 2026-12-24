@@ -14,6 +14,7 @@
 //      gesprek. Nu vindLeadConv; de UI stuurt conversation_id als hint mee.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -97,6 +98,7 @@ async function roep(pad, req, db, extra = () => {}) {
   console.warn = () => {};
   let status = 200; let body = null;
   try {
+    stubLeadpotScope(mock);
     const mod = await import(url(pad) + '?t=' + Date.now() + Math.random());
     await mod.default({ headers: {}, query: {}, ...req }, { setHeader() {}, status(s) { status = s; return this; }, json(b) { body = b; return this; } });
     return { status, body, fouten };
