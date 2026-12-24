@@ -37,6 +37,11 @@ begin
   return NEW;
 end $$;
 
+-- Triggerfunctie: draait alleen via de trigger, nooit rechtstreeks via /rpc.
+-- Toch expliciet intrekken (Supabase grant't EXECUTE standaard aan anon +
+-- authenticated); geen grant nodig, hij draait als definer binnen de trigger.
+revoke all on function public.leadpot_eigenaar_guard() from public, anon, authenticated;
+
 drop trigger if exists trg_leadpot_eigenaar_guard on public.leads;
 create trigger trg_leadpot_eigenaar_guard
   before update on public.leads

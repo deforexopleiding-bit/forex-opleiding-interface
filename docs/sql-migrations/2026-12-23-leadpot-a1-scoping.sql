@@ -64,9 +64,12 @@ returns boolean language sql stable security definer set search_path = public as
   );
 $$;
 
-revoke all on function public.is_leadpot_mentor_scope(uuid) from public;
-revoke all on function public.is_leadpot_beheerder(uuid)    from public;
-revoke all on function public.is_leadpot_admin(uuid)        from public;
+-- Server-only (service-role). Supabase geeft nieuwe functies standaard EXECUTE
+-- aan anon + authenticated; 'from public' haalt dat NIET weg. Daarom expliciet
+-- intrekken bij anon en authenticated.
+revoke all on function public.is_leadpot_mentor_scope(uuid) from public, anon, authenticated;
+revoke all on function public.is_leadpot_beheerder(uuid)    from public, anon, authenticated;
+revoke all on function public.is_leadpot_admin(uuid)        from public, anon, authenticated;
 grant execute on function public.is_leadpot_mentor_scope(uuid) to service_role;
 grant execute on function public.is_leadpot_beheerder(uuid)    to service_role;
 grant execute on function public.is_leadpot_admin(uuid)        to service_role;
@@ -87,9 +90,11 @@ returns boolean language sql stable security definer set search_path = public as
   select public.is_leadpot_admin(auth.uid());
 $$;
 
-revoke all on function public.is_leadpot_mentor_scope() from public;
-revoke all on function public.is_leadpot_beheerder()    from public;
-revoke all on function public.is_leadpot_admin()        from public;
+-- No-arg varianten: authenticated moet ze kunnen aanroepen (RLS-policies draaien
+-- als de ingelogde gebruiker). Alleen anon uitsluiten.
+revoke all on function public.is_leadpot_mentor_scope() from public, anon;
+revoke all on function public.is_leadpot_beheerder()    from public, anon;
+revoke all on function public.is_leadpot_admin()        from public, anon;
 grant execute on function public.is_leadpot_mentor_scope() to authenticated, service_role;
 grant execute on function public.is_leadpot_beheerder()    to authenticated, service_role;
 grant execute on function public.is_leadpot_admin()        to authenticated, service_role;

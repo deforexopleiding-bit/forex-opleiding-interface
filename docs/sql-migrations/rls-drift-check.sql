@@ -118,10 +118,56 @@ WHERE n.nspname = 'public'
 ORDER BY c.relname;
 
 
+-- ── 5) RISICO: security-definer functies die `anon` mag aanroepen ──────────
+-- Supabase geeft een NIEUWE functie standaard EXECUTE aan anon + authenticated
+-- (via ALTER DEFAULT PRIVILEGES); een kale `revoke ... from public` haalt die
+-- expliciete grants NIET weg. Een SECURITY DEFINER functie draait met owner-
+-- rechten en omzeilt RLS, dus een niet-ingelogde anon mag er nooit bij, op
+-- bewust-publieke routes na.
+-- ALLOWLIST (bewust publiek) — hier onderhouden, nu alleen leadpot_mentor_publiek:
+SELECT
+  'DEFINER_ANON'                                            AS risico,
+  n.nspname || '.' || p.proname                             AS functie,
+  pg_get_function_identity_arguments(p.oid)                 AS args,
+  has_function_privilege('anon', p.oid, 'EXECUTE')          AS anon_mag,
+  has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_mag
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public'
+  AND p.prosecdef                                      -- SECURITY DEFINER
+  AND p.prorettype <> 'pg_catalog.trigger'::regtype    -- triggerfuncties: n.v.t. voor /rpc
+  AND has_function_privilege('anon', p.oid, 'EXECUTE')
+  AND p.proname <> ALL (ARRAY[
+        'leadpot_mentor_publiek',                        -- publieke link-lookup
+        -- parameterloze rolhelpers: geven false voor anon, RLS gebruikt ze
+        'get_user_role','has_any_role','has_role','hlms_eigen_rollen',
+        'hlms_rol_omvat','is_admin','is_crm_staff','is_manager_or_above','is_super_admin'
+      ])
+ORDER BY p.proname;
+
+
+-- ── 6) TER BEOORDELING: alle security-definer functies + wie ze mag draaien ─
+-- Geen alarm. RLS-helpers (is_crm_staff, is_super_admin, user_has_permission,
+-- is_leadpot_*()) horen `authenticated` te hebben; muterende of gevoelige
+-- functies (upsert_lead, verzet_lead_eigenaar, dunning/cron-functies) horen
+-- ALLEEN `service_role` te hebben. Loop deze lijst door bij twijfel.
+SELECT
+  n.nspname || '.' || p.proname                             AS functie,
+  pg_get_function_identity_arguments(p.oid)                 AS args,
+  has_function_privilege('anon', p.oid, 'EXECUTE')          AS anon_mag,
+  has_function_privilege('authenticated', p.oid, 'EXECUTE') AS auth_mag,
+  has_function_privilege('service_role', p.oid, 'EXECUTE')  AS service_mag
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public' AND p.prosecdef
+ORDER BY anon_mag DESC, auth_mag DESC, p.proname;
+
+
 -- ── 9) SAMENVATTING — dit getal gebruikt de CI-stap ────────────────────────
--- 0 = schoon. Alles daarboven is een risico-tabel die aandacht vraagt.
--- LET OP: sectie 3 en 4 tellen hier BEWUST niet mee; dat zijn beoordelings-
--- lijsten, geen alarm. Alleen sectie 1 en 2 zijn hard falen.
+-- 0 = schoon. Alles daarboven vraagt aandacht.
+-- LET OP: sectie 3, 4 en 6 tellen hier BEWUST niet mee; dat zijn beoordelings-
+-- lijsten. Hard falen = sectie 1 (RLS uit) + sectie 2 (geen rolcheck) +
+-- sectie 5 (security-definer functie uitvoerbaar voor anon buiten de allowlist).
 WITH zonder_rls AS (
   SELECT c.relname AS tabel
   FROM pg_class c
@@ -148,6 +194,22 @@ zonder_rolcheck AS (
     AND p.tablename <> 'lms_students'
     AND p.tablename NOT LIKE 'lms\_%'
     AND p.tablename NOT LIKE 'hlms\_%'
+),
+definer_anon AS (
+  SELECT p.oid
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public'
+    AND p.prosecdef
+    AND p.prorettype <> 'pg_catalog.trigger'::regtype
+    AND has_function_privilege('anon', p.oid, 'EXECUTE')
+    AND p.proname <> ALL (ARRAY[
+          'leadpot_mentor_publiek',
+          'get_user_role','has_any_role','has_role','hlms_eigen_rollen',
+          'hlms_rol_omvat','is_admin','is_crm_staff','is_manager_or_above','is_super_admin'
+        ])
 )
-SELECT count(DISTINCT tabel) AS risico_tabellen
-FROM (SELECT tabel FROM zonder_rls UNION SELECT tabel FROM zonder_rolcheck) x;
+SELECT
+  (SELECT count(DISTINCT tabel)
+     FROM (SELECT tabel FROM zonder_rls UNION SELECT tabel FROM zonder_rolcheck) x)
+  + (SELECT count(*) FROM definer_anon) AS risico_totaal;

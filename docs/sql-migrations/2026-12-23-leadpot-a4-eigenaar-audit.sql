@@ -55,7 +55,10 @@ begin
 
   return jsonb_build_object('ok', true, 'van', v_van, 'naar', p_naar_user_id);
 end $$;
-revoke all on function public.verzet_lead_eigenaar(uuid,uuid,uuid,text) from public;
+-- Server-only: anon/authenticated konden dit via /rpc aanroepen met een
+-- zelfgekozen door_user_id. Expliciet intrekken (Supabase grant't EXECUTE
+-- standaard aan anon + authenticated; 'from public' alleen is onvoldoende).
+revoke all on function public.verzet_lead_eigenaar(uuid,uuid,uuid,text) from public, anon, authenticated;
 grant execute on function public.verzet_lead_eigenaar(uuid,uuid,uuid,text) to service_role;
 
 commit;
