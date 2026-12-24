@@ -135,8 +135,14 @@ FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'
   AND p.prosecdef                                      -- SECURITY DEFINER
+  AND p.prorettype <> 'pg_catalog.trigger'::regtype    -- triggerfuncties: n.v.t. voor /rpc
   AND has_function_privilege('anon', p.oid, 'EXECUTE')
-  AND p.proname <> ALL (ARRAY['leadpot_mentor_publiek'])
+  AND p.proname <> ALL (ARRAY[
+        'leadpot_mentor_publiek',                        -- publieke link-lookup
+        -- parameterloze rolhelpers: geven false voor anon, RLS gebruikt ze
+        'get_user_role','has_any_role','has_role','hlms_eigen_rollen',
+        'hlms_rol_omvat','is_admin','is_crm_staff','is_manager_or_above','is_super_admin'
+      ])
 ORDER BY p.proname;
 
 
@@ -195,8 +201,13 @@ definer_anon AS (
   JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = 'public'
     AND p.prosecdef
+    AND p.prorettype <> 'pg_catalog.trigger'::regtype
     AND has_function_privilege('anon', p.oid, 'EXECUTE')
-    AND p.proname <> ALL (ARRAY['leadpot_mentor_publiek'])
+    AND p.proname <> ALL (ARRAY[
+          'leadpot_mentor_publiek',
+          'get_user_role','has_any_role','has_role','hlms_eigen_rollen',
+          'hlms_rol_omvat','is_admin','is_crm_staff','is_manager_or_above','is_super_admin'
+        ])
 )
 SELECT
   (SELECT count(DISTINCT tabel)
