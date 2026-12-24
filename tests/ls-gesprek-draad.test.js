@@ -12,6 +12,7 @@
 //   4. view: draad-URL met lead_id + conversation_id (openen én poll), cache-buster.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -80,6 +81,7 @@ async function draai(query, db = nepDb()) {
   console.error = (...a) => errors.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
   let status = 200; let body = null;
   try {
+    stubLeadpotScope(mock);
     const mod = await import(url('api/leadsonderhoud-gesprek-berichten.js') + '?t=' + Date.now() + Math.random());
     await mod.default({ method: 'GET', headers: {}, query }, { setHeader() {}, status(s) { status = s; return this; }, json(b) { body = b; return this; } });
     return { status, body, db, warns, errors, mod };

@@ -25,6 +25,7 @@
 // het afrondvenster gebruiken dezelfde motor — geen tweede administratie.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -331,6 +332,7 @@ async function laadAgenda({ rijen = {}, mag = true, ghlFaalt = false } = {}) {
   mock.module(url('api/_lib/afspraak-status-notify.js'), {
     namedExports: { stuurVerzetBericht: async () => {}, stuurBevestiging: async () => {} },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url('api/opvolging-agenda.js') + '?t=' + Math.random());
   return { handler: mod.default, admin, motorGebeld };
 }

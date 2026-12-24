@@ -16,6 +16,7 @@
 // zijn gestubd; we kijken naar wat er geschreven en verstuurd wordt.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
@@ -146,6 +147,7 @@ async function laadResend({ admin, rechten = { 'leads.view': true, 'leads.update
       requirePermissionFailOpen: async (_req, key) => !!rechten[key],
     },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url('api/lead-welkom-resend.js') + '?t=' + Math.random());
   return mod.default;
 }

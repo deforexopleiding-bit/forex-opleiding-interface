@@ -23,6 +23,7 @@
 // naar de status die eruit komt.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,6 +93,7 @@ async function laadEndpoint(pad, { rijen = {}, mag = true, admin = null } = {}) 
       checkPermissionOrDeny: async () => mag,
     },
   });
+  stubLeadpotScope(mock);
   const mod = await import(url(pad) + '?t=' + Math.random());
   return { handler: mod.default, admin: a };
 }

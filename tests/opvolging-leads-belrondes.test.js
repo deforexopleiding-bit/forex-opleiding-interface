@@ -5,6 +5,7 @@
 // Bezig, en de verse leads in Nieuw kregen geen belletje.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -273,6 +274,7 @@ async function laad(db) {
     supabaseAdmin: db, supabase: db, createUserClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } }),
     checkCronAuth: () => ({ ok: true }), ADMIN_ROLES: [] } });
   mock.module(url('api/_lib/requirePermission.js'), { namedExports: { requirePermission: async () => true, requirePermissionFailOpen: async () => true } });
+  stubLeadpotScope(mock);
   return (await import(url('api/opvolging-taak-update.js') + '?t=' + Math.random())).default;
 }
 const res = () => { const u = {}; return { setHeader() {}, status(c) { u.code = c; return this; }, json(b) { u.body = b; return this; }, u }; };

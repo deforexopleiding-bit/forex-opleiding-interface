@@ -1,0 +1,63 @@
+# Tests — draait de volledige node:test-suite bij elke PR.
+#
+# WAAROM: de leadpot-privacy-wijzigingen braken een reeks bestaande tests die
+# mergeden zonder dat iemand het zag, omdat er geen test-CI was. Deze workflow
+# draait de suite op node 22 en faalt zodra er een NIEUW kapot testbestand
+# bijkomt t.o.v. een vastgelegde baseline (tests/ci-baseline.txt).
+#
+# De baseline is de lijst bekende, nog niet gerepareerde fouten. Die bouwen we
+# los af in aparte PR's; deze gate houdt alleen tegen dat er nieuwe bijkomen.
+# Zie tests/ci-check-baseline.mjs voor de poortwachter en
+# tests/ci-fail-reporter.mjs voor hoe de falende bestanden worden bepaald.
+
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Een nieuwe push op dezelfde PR annuleert de vorige run.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node 22 instellen
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Afhankelijkheden installeren
+        run: npm ci
+
+      - name: Suite draaien
+        # De suite exit non-zero zodra er een test faalt (ook een baseline-fout).
+        # Dat is hier geen job-fout: de baseline-check hieronder beslist. We
+        # vangen de exit dus op, maar schrijven ALTIJD failing.txt via de
+        # reporter, zodat de poortwachter betrouwbaar kan vergelijken.
+        run: |
+          set +e
+          node --experimental-test-module-mocks --import ./tests/setup.js --test \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=./tests/ci-fail-reporter.mjs --test-reporter-destination=./failing.txt \
+            tests/*.test.js
+          echo "node --test exitcode: $?"
+
+      - name: Baseline-poortwachter
+        run: node tests/ci-check-baseline.mjs --actual ./failing.txt --baseline tests/ci-baseline.txt
+
+      - name: Falende lijst bewaren
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-tests
+          path: failing.txt
+          if-no-files-found: ignore

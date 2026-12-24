@@ -7,6 +7,7 @@ import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const url = (p) => pathToFileURL(join(ROOT, p)).href;
@@ -88,6 +89,7 @@ async function laad(pad, db, { mag = true } = {}) {
   mock.module(url('api/_lib/opvolging-brug-ververs.js'), {
     namedExports: { brugLeadlijstVerversen: async () => ({ ok: false, reden: 'route_ontbreekt' }) },
   });
+  stubLeadpotScope(mock);
   return (await import(url(pad) + '?t=' + Math.random())).default;
 }
 

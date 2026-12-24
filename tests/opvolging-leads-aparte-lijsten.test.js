@@ -6,6 +6,7 @@
 // blijft tot iemand hem archiveert. De algemene flow blijft exact zoals hij was.
 
 import { test, mock } from 'node:test';
+import { stubLeadpotScope } from './_leadpot-scope-stub.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -202,6 +203,7 @@ async function laadAlle(paden, db) {
     namedExports: { brugLeadlijstVerversen: async () => ({ ok: false, reden: 'route_ontbreekt' }) },
   });
   const uit = [];
+  stubLeadpotScope(mock);
   for (const pad of paden) uit.push((await import(url(pad) + '?t=' + Math.random())).default);
   return uit;
 }
