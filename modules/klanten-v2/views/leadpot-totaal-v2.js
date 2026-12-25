@@ -166,9 +166,14 @@
     else if (_tot.error) body = `<div class="card" style="padding:16px;color:var(--danger)">Kon het overzicht niet laden: ${esc(_tot.error)}</div>`;
     else {
       const d = _tot.data || {};
+      const getoond = asArr(d.leads).length;
+      const afkapNoot = d.afgekapt
+        ? `<div style="font-size:12px;color:var(--text-3);margin-bottom:6px">Tabel toont de nieuwste ${getoond} van ${Number(d.totaal || 0)} leads. De tellers hierboven zijn over de volledige selectie.</div>`
+        : '';
       body = `${filterBalk(d)}
         <div style="font-size:12px;color:var(--text-3);margin-bottom:6px">Per mentor (${Number(d.totaal || 0)} leads in deze selectie)</div>
         ${perMentorTabel(d.per_mentor)}
+        ${afkapNoot}
         ${leadsTabel(d.leads)}`;
     }
     return `<div style="max-width:1100px;margin:0 auto;padding:4px 0 40px">
