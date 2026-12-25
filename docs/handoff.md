@@ -17,8 +17,21 @@ b. **Handmatig lead toevoegen** — GEDAAN in PR #2018 (`api/leadpot-lead-toevoe
 
 c. **Notities met tijdlijn per lead** — datum, tijd en auteur; nooit overschrijven
    of wissen (append-only). Statuswijzigingen en afspraken komen in dezelfde
-   tijdlijn. Opslag: `opvolging_taken` met `lijst='leadpot'` + `opvolging_pogingen`
-   (schema is compleet, okt-migraties gedraaid; geen nieuwe kolommen nodig).
+   tijdlijn. Opslag: `opvolging_taken` met `lijst='leadpot'` + `opvolging_pogingen`.
+   GELEVERD in PR #2019: endpoints `leadpot-lead-tijdlijn` (lezen) +
+   `leadpot-lead-actie` (notitie/status/afspraak), lib `_lib/leadpot-tijdlijn.js`.
+   Migratie `2026-12-24-leadpot-cf-tijdlijn.sql` voegt `door_user_id`+`door_naam`
+   op `opvolging_pogingen` toe (auteur, nullable; team-flow ongemoeid), breidt de
+   soort-CHECK uit met notitie/status/afspraak, en zet de unieke index
+   `opvolging_taken_leadpot_uniek`. Auteur wordt SERVER-SIDE uit het token gezet
+   (`leadpotScope` → uid; naam uit `profiles`), nooit uit de request-body.
+   Append-only is HARD afgedwongen in migratie `2026-12-25-...-append-only.sql`
+   met twee triggers (uitzondering: rolsuper/rolbypassrls = service_role +
+   SQL-editor): `opvolging_pogingen_tijdlijn_append_only` blokkeert INSERT (tegen
+   vervalste auteur/tijdstip), UPDATE en DELETE van soort notitie/status/afspraak;
+   `opvolging_taken_leadpot_beschermd` blokkeert DELETE van een leadpot-taak (de
+   FK-cascade draait als tabeleigenaar en zou de pogingen-trigger omzeilen) en het
+   herkoppelen (lijst/lead_id). Rooktest als role authenticated in de migratie.
 
 d. **7-daagse verlengen** — `hlms_lab_lead.toegang_tot` +7 dagen, maximaal 2×
    per lead door de mentor; daarna alleen Jeffrey/Maxim. Zichtbaar in de tijdlijn.

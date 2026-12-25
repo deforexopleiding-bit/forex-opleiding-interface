@@ -28,6 +28,35 @@
 
 begin;
 
+-- VEILIGHEIDSBLOK (zoals gedraaid): stop als de aannames niet kloppen.
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.opvolging_pogingen'::regclass
+      and conname = 'opvolging_pogingen_soort_chk'
+  ) then
+    raise exception 'STOP: soort-CHECK heet anders dan opvolging_pogingen_soort_chk.';
+  end if;
+
+  if (select count(*) from pg_constraint
+      where conrelid = 'public.opvolging_pogingen'::regclass and contype = 'c'
+        and pg_get_constraintdef(oid) ilike '%soort%') > 1 then
+    raise exception 'STOP: er staat meer dan een CHECK op soort.';
+  end if;
+
+  if exists (select 1 from pg_constraint
+             where conrelid = 'public.opvolging_taken'::regclass and contype = 'c'
+               and pg_get_constraintdef(oid) ilike '%status%')
+     and not exists (select 1 from pg_constraint
+             where conrelid = 'public.opvolging_taken'::regclass and contype = 'c'
+               and pg_get_constraintdef(oid) ilike '%''open''%'
+               and pg_get_constraintdef(oid) ilike '%''wacht_inplanning''%'
+               and pg_get_constraintdef(oid) ilike '%''ingepland''%') then
+    raise exception 'STOP: open/wacht_inplanning/ingepland zijn niet allemaal geldige statussen van opvolging_taken.';
+  end if;
+end $$;
+
 alter table public.opvolging_pogingen
   add column if not exists door_user_id uuid references auth.users(id) on delete set null;
 alter table public.opvolging_pogingen
