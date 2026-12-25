@@ -33,14 +33,31 @@ c. **Notities met tijdlijn per lead** — datum, tijd en auteur; nooit overschri
    FK-cascade draait als tabeleigenaar en zou de pogingen-trigger omzeilen) en het
    herkoppelen (lijst/lead_id). Rooktest als role authenticated in de migratie.
 
-d. **7-daagse verlengen** — `hlms_lab_lead.toegang_tot` +7 dagen, maximaal 2×
-   per lead door de mentor; daarna alleen Jeffrey/Maxim. Zichtbaar in de tijdlijn.
-   Bestaande infra: `api/_lib/dfo-lms-lab-account.js` (`magVerlengen`,
-   `VERLENG_NA_DAGEN=30` — let op: dat is de auto-verleng-drempel, niet de
-   mentor-knop).
+d. **7-daagse verlengen** — `hlms_lab_lead.toegang_tot` = max(toegang_tot, nu) + 7
+   dagen, maximaal 2× per lead door een niet-beheerder (mentor/sales); Jeffrey/Maxim
+   onbeperkt en tellen niet mee in die limiet. Elke verlenging = append-only poging
+   soort `verlenging` in de tijdlijn (teller = count daarvan door niet-beheerders,
+   over alle leadpot-taken van de lead, dus eigenaarswissel reset niet).
+   GELEVERD in PR d+e: endpoint `leadpot-lead-verlengen` + rpc
+   `leadpot_verleng_reserveren` (migratie `2026-12-25-leadpot-d-verlenging.sql`).
+   CROSS-DB (teller in CRM, 7-daagse in LMS, geen gedeelde transactie): reserveren
+   onder `pg_advisory_xact_lock` (poging eerst, limiet in de rpc), dan de LMS-schrijf;
+   mislukt die, dan de poging compenserend verwijderen (service_role), en lukt dat
+   niet dan `console.error` met lead_id. Lead zonder `hlms_lab_lead`-rij: verlengen
+   geeft 409 `geen_account`; aparte knop **7-daagse starten**
+   (`leadpot-lead-7daagse-starten`) gebruikt EXACT de #2018-provisioning
+   (`zorgVoorLabAccount`, toestemming verplicht), telt niet als verlenging en logt
+   soort `status` "7-daagse gestart" (alleen bij een echt nieuw account).
+   LET OP: `magVerlengen`/`VERLENG_NA_DAGEN=30` in `dfo-lms-lab-account.js` is de
+   auto-verleng-drempel bij heraanmelding, NIET de mentor-knop; die is hier niet
+   gebruikt.
 
 e. **Voortgang in de 7-daagse bekijken** — welke dag, wat bekeken/gedaan.
-   Bestaande lab-lezer hergebruiken (dfo-lms).
+   GELEVERD in PR d+e: endpoint `leadpot-lead-voortgang` (GET, alleen-lezen),
+   hergebruikt `lab-dossier.leesDossier`. Geeft alleen stand terug (account, status,
+   stap/stappen/voortgang/minuten, toegang_tot, verlengteller); GEEN ruwe
+   quizantwoorden/kwalificatie/trades. Frontend: voortgang + verleng/start-knoppen
+   in de leaddetail-modal van "Mijn leadpot" (`leadpot-mijn-v2.js?v=3`).
 
 f. **Vervolgafspraak inplannen** — datum, tijd en korte omschrijving. Zichtbaar
    als volgende stap én in de tijdlijn. Opslag: `opvolging_taken`

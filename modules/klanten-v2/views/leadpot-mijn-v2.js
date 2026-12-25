@@ -60,9 +60,13 @@
   /* ── State ──────────────────────────────────────────────────────────── */
   const _live = { loading: false, fetched: false, error: null, data: null, _seq: 0 };
   const _qr = { open: false, loading: false, error: null, code: null, png: null, svg: null, url: null };
-  const _detail = { open: false, leadId: null, naam: '', loading: false, error: null, data: null, _seq: 0 };
+  const _detail = {
+    open: false, leadId: null, naam: '', loading: false, error: null, data: null, _seq: 0,
+    vgLoading: false, vgError: null, vgData: null, _vgSeq: 0,
+  };
   let _busy = false;
   let _detailBusy = false;
+  let _vgBusy = false;
 
   async function fetchMijn(force) {
     const st = _live;
@@ -124,12 +128,58 @@
     render();
   }
 
+  async function fetchVoortgang() {
+    const st = _detail;
+    if (!st.leadId) return;
+    st.vgLoading = true; st.vgError = null;
+    const seq = ++st._vgSeq;
+    render();
+    const j = await tryFetch('voortgang', '/api/leadpot-lead-voortgang?lead_id=' + encodeURIComponent(st.leadId));
+    if (seq !== st._vgSeq) return;
+    st.vgLoading = false;
+    if (j && j.__error) { st.vgError = j.__error; st.vgData = null; }
+    else { st.vgData = j; }
+    render();
+  }
+
   window.__lpmOpen = (leadId, naam) => {
     _detail.open = true; _detail.leadId = leadId; _detail.naam = naam || '';
     _detail.data = null; _detail.error = null;
+    _detail.vgData = null; _detail.vgError = null;
+    fetchTijdlijn();
+    fetchVoortgang();
+  };
+  window.__lpmDetailClose = () => {
+    _detail.open = false; _detail.leadId = null; _detail.data = null; _detail.vgData = null; render();
+  };
+
+  /* ── 7-daagse: verlengen + starten (d) ──────────────────────────────── */
+  window.__lpmVerleng = async () => {
+    if (_vgBusy || !_detail.leadId) return;
+    _vgBusy = true; render();
+    const r = await tryPost('verlengen', '/api/leadpot-lead-verlengen', { lead_id: _detail.leadId });
+    _vgBusy = false;
+    if (r && r.__error) { toast('Verlengen mislukt: ' + r.__error); render(); return; }
+    if (r && r.ok === false) { toast('Maximaal ' + (r.aantal != null ? r.aantal : 2) + ' verlengingen bereikt.'); render(); return; }
+    const tot = r && r.toegang_tot ? String(r.toegang_tot).slice(0, 10) : '';
+    toast(tot ? ('Verlengd tot ' + tot + '.') : 'Verlengd.');
+    fetchVoortgang();
     fetchTijdlijn();
   };
-  window.__lpmDetailClose = () => { _detail.open = false; _detail.leadId = null; _detail.data = null; render(); };
+
+  window.__lpmStart7 = async () => {
+    if (_vgBusy || !_detail.leadId) return;
+    const el = document.getElementById('lpm-7d-toestemming');
+    const toestemming = !!(el && el.checked);
+    if (!toestemming) { toast('Zet eerst het toestemmingsvinkje aan.'); return; }
+    _vgBusy = true; render();
+    const r = await tryPost('start7', '/api/leadpot-lead-7daagse-starten', { lead_id: _detail.leadId, toestemming });
+    _vgBusy = false;
+    if (r && r.__error) { toast('Starten mislukt: ' + r.__error); render(); return; }
+    toast(r && r.soort === 'nieuw' ? '7-daagse gestart.' : 'Deze persoon had al toegang in het LMS.');
+    fetchVoortgang();
+    fetchTijdlijn();
+  };
 
   async function doActie(body, okMsg) {
     if (_detailBusy || !_detail.leadId) return;
@@ -292,6 +342,47 @@
     }).join('');
   }
 
+  function voortgangBlok() {
+    const vg = _detail.vgData;
+    let inhoud;
+    if (_detail.vgLoading && !vg) {
+      inhoud = `<div style="color:var(--text-3);font-size:13px">Voortgang laden…</div>`;
+    } else if (_detail.vgError) {
+      inhoud = `<div style="color:var(--text-3);font-size:13px">Voortgang niet beschikbaar.</div>`;
+    } else if (vg) {
+      const heeft = !!vg.heeft_lab_account;
+      const statusLabel = esc((vg.status && vg.status.label) || (heeft ? 'Lab-account' : 'Geen Lab-account'));
+      const tot = vg.toegang_tot ? esc(String(vg.toegang_tot).slice(0, 10)) : null;
+      const s = vg.sessie;
+      const sessieRegel = s
+        ? `Stap ${Number(s.stap || 0)}${s.stappen ? ' van ' + Number(s.stappen) : ''} · ${Number(s.voortgang || 0)}%${s.minuten != null ? ' · ' + Number(s.minuten) + ' min' : ''}`
+        : null;
+      const aantal = Number(vg.verleng_aantal || 0);
+      const max = Number(vg.verleng_max || 2);
+      const verlengUit = !heeft || aantal >= max || _vgBusy;
+      const verlengBtn = `<button class="btn btn-sm" onclick="window.__lpmVerleng()" ${verlengUit ? 'disabled' : ''}>Verleng 7 dagen (${aantal}/${max})</button>`;
+      const geenAccount = !heeft
+        ? `<div style="font-size:12px;color:var(--text-3);margin-top:4px">Deze lead heeft nog geen 7-daagse.</div>
+           <label style="display:flex;gap:8px;align-items:flex-start;margin-top:8px;font-size:12px">
+             <input id="lpm-7d-toestemming" type="checkbox" style="margin-top:2px" />
+             <span>De lead geeft toestemming voor een 7-daagse account en om benaderd te worden.</span>
+           </label>
+           <div style="margin-top:6px"><button class="btn btn-primary btn-sm" onclick="window.__lpmStart7()" ${_vgBusy ? 'disabled' : ''}>7-daagse starten</button></div>`
+        : '';
+      inhoud = `
+        <div style="font-size:13px">${statusLabel}${tot ? ` · toegang tot ${tot}` : ''}</div>
+        ${sessieRegel ? `<div style="font-size:12px;color:var(--text-3);margin-top:2px">${esc(sessieRegel)}</div>` : ''}
+        ${heeft ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${verlengBtn}</div>` : ''}
+        ${geenAccount}`;
+    } else {
+      inhoud = `<div style="color:var(--text-3);font-size:13px">Voortgang laden…</div>`;
+    }
+    return `<div style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border)">
+      <div style="font-size:12px;color:var(--text-3);margin-bottom:4px">7-daagse</div>
+      ${inhoud}
+    </div>`;
+  }
+
   function detailModal() {
     if (!_detail.open) return '';
     let body;
@@ -332,6 +423,7 @@
           <div style="font-weight:600">${esc(_detail.naam || 'Lead')}</div>
           <button class="btn btn-sm" onclick="window.__lpmDetailClose()">Sluiten</button>
         </div>
+        ${voortgangBlok()}
         ${body}
       </div>
     </div>`;

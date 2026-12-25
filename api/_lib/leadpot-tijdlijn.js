@@ -16,6 +16,13 @@ export const LOPEND = ['open', 'wacht_inplanning', 'ingepland'];
 export const SOORT_NOTITIE = 'notitie';
 export const SOORT_STATUS = 'status';
 export const SOORT_AFSPRAAK = 'afspraak';
+// Wens d: een 7-daagse verlenging is ook een append-only poging in de tijdlijn.
+// Moet overeenkomen met de CHECK in 2026-12-25-leadpot-d-verlenging.sql.
+export const SOORT_VERLENGING = 'verlenging';
+
+// Hoeveel keer een mentor (niet-beheerder) één lead mag verlengen. Moet gelijk
+// zijn aan de limiet in leadpot_verleng_reserveren (de DB is de echte poortwachter).
+export const VERLENG_MAX = 2;
 
 /** Naam voor op de taak: lead.naam, anders e-mail, anders 'onbekend'. */
 function naamVan(lead) {
@@ -136,4 +143,44 @@ export async function leesTijdlijn(db, { leadId }) {
   const volgendeStap = lopend ? (lopend.leadpot_volgende_stap || null) : null;
 
   return { volgende_stap: volgendeStap, items };
+}
+
+/**
+ * Tel de verlengingen op een lead die meetellen voor de mentorlimiet: alle
+ * 'verlenging'-pogingen over alle leadpot-taken van de lead, door auteurs die
+ * GEEN beheerder (admin/manager) zijn. Spiegelt exact de WHERE in de DB-rpc
+ * leadpot_verleng_reserveren, zodat de teller in de UI en de poortwachter in de
+ * DB hetzelfde zeggen. Puur informatief: de DB-rpc blijft de echte grens.
+ *
+ * @param {object} db supabaseAdmin
+ * @param {{ leadId:string, isBeheerder:(uid:string)=>Promise<boolean> }} args
+ * @returns {Promise<number>}
+ */
+export async function telVerlengingen(db, { leadId, isBeheerder }) {
+  const taken = await db
+    .from('opvolging_taken')
+    .select('id')
+    .eq('lijst', LIJST_LEADPOT)
+    .eq('lead_id', leadId);
+  if (taken.error) throw new Error('taken tellen: ' + taken.error.message);
+  const ids = (taken.data || []).map((t) => t.id);
+  if (ids.length === 0) return 0;
+
+  const pog = await db
+    .from('opvolging_pogingen')
+    .select('door_user_id')
+    .in('taak_id', ids)
+    .eq('soort', SOORT_VERLENGING);
+  if (pog.error) throw new Error('verlengingen tellen: ' + pog.error.message);
+
+  const rijen = (pog.data || []).filter((p) => p.door_user_id);
+  if (rijen.length === 0) return 0;
+
+  // Beheerders (Jeffrey/Maxim) tellen niet mee. Check elke unieke auteur één keer.
+  const uniek = [...new Set(rijen.map((p) => p.door_user_id))];
+  const beheerders = new Set();
+  for (const uid of uniek) {
+    if (await isBeheerder(uid)) beheerders.add(uid);
+  }
+  return rijen.filter((p) => !beheerders.has(p.door_user_id)).length;
 }
