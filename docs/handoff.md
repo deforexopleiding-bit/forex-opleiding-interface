@@ -10,6 +10,17 @@ a. **Totaaloverzicht voor Jeffrey en Maxim** — alle leads van alle mentoren.
    "bestond al sinds <datum>" uit `eigenaar_via_link_op`. Markering bij verzetten
    naar jezelf (audit: `door_user_id = naar_user_id`). Periode-tellingen via
    `api/_lib/nl-period.js` (Europe/Amsterdam), nooit server-lokaal/UTC.
+   GELEVERD in PR a: endpoint `leadpot-totaal` (GET, beheerder-gate via
+   `leadpotBeheerder`; mentor krijgt 403). Periode-filter op de EFFECTIEVE datum
+   `coalesce(eigenaar_via_link_op, aangemaakt)` via een `.or()`-filter (een lead
+   die later via een mentorlink binnenkomt, telt bij die maand) met `periodRange`.
+   Tellers zijn EXACT via paginatie (`.range()` per 1000) i.p.v. een enkele lezing,
+   dus geen PostgREST-1000-afkap; de tabel toont de nieuwste 1000 (`afgekapt`-vlag).
+   Soft-deleted leads (`verwijderd_op`) tellen nergens mee. Verzet-markering uit
+   `lead_eigenaar_audit` (`door_user_id = naar_user_id`). Frontend: nieuwe tab
+   "Totaaloverzicht" in de leadpot-beheer-nav (`leadpot-totaal-v2.js?v=1`, groep
+   `leadpot`, roles super_admin/manager + permKey `leadpot.beheer`). GEEN
+   DB-migratie nodig (alle kolommen + `lead_eigenaar_audit` bestonden al uit a3/a4).
 
 b. **Handmatig lead toevoegen** — GEDAAN in PR #2018 (`api/leadpot-lead-toevoegen.js`,
    functie `leadpot_mentor_lead_toevoegen`, toestemming verplicht, optioneel
