@@ -60,7 +60,9 @@
   /* ── State ──────────────────────────────────────────────────────────── */
   const _live = { loading: false, fetched: false, error: null, data: null, _seq: 0 };
   const _qr = { open: false, loading: false, error: null, code: null, png: null, svg: null, url: null };
+  const _detail = { open: false, leadId: null, naam: '', loading: false, error: null, data: null, _seq: 0 };
   let _busy = false;
+  let _detailBusy = false;
 
   async function fetchMijn(force) {
     const st = _live;
@@ -105,6 +107,57 @@
   window.__lpmCopy = async (url) => {
     try { await navigator.clipboard.writeText(url); toast('Link gekopieerd.'); }
     catch (_) { window.prompt('Kopieer de link:', url); }
+  };
+
+  /* ── Lead-detail: tijdlijn + acties (c + f) ─────────────────────────── */
+  async function fetchTijdlijn() {
+    const st = _detail;
+    if (!st.leadId) return;
+    st.loading = true; st.error = null;
+    const seq = ++st._seq;
+    render();
+    const j = await tryFetch('tijdlijn', '/api/leadpot-lead-tijdlijn?lead_id=' + encodeURIComponent(st.leadId));
+    if (seq !== st._seq) return;
+    st.loading = false;
+    if (j && j.__error) { st.error = j.__error; st.data = null; }
+    else { st.data = j; }
+    render();
+  }
+
+  window.__lpmOpen = (leadId, naam) => {
+    _detail.open = true; _detail.leadId = leadId; _detail.naam = naam || '';
+    _detail.data = null; _detail.error = null;
+    fetchTijdlijn();
+  };
+  window.__lpmDetailClose = () => { _detail.open = false; _detail.leadId = null; _detail.data = null; render(); };
+
+  async function doActie(body, okMsg) {
+    if (_detailBusy || !_detail.leadId) return;
+    _detailBusy = true; render();
+    const r = await tryPost('actie', '/api/leadpot-lead-actie', { lead_id: _detail.leadId, ...body });
+    _detailBusy = false;
+    if (r && r.__error) { toast('Mislukt: ' + r.__error); render(); return; }
+    if (okMsg) toast(okMsg);
+    fetchTijdlijn();   // tijdlijn herladen
+    fetchMijn(true);   // tellers/status in de lijst bijwerken
+  }
+
+  window.__lpmNotitie = () => {
+    const el = document.getElementById('lpm-notitie');
+    const tekst = el ? String(el.value || '').trim() : '';
+    if (!tekst) { toast('Typ eerst een notitie.'); return; }
+    doActie({ actie: 'notitie', tekst }, 'Notitie toegevoegd.');
+  };
+  window.__lpmStatus = (status) => doActie({ actie: 'status', status }, 'Status bijgewerkt.');
+  window.__lpmAfspraak = () => {
+    const d = document.getElementById('lpm-afspr-datum');
+    const t = document.getElementById('lpm-afspr-tijd');
+    const o = document.getElementById('lpm-afspr-oms');
+    const datum = d ? String(d.value || '').trim() : '';
+    const tijd = t ? String(t.value || '').trim() : '';
+    const omschrijving = o ? String(o.value || '').trim() : '';
+    if (!datum || !tijd) { toast('Kies een datum en tijd.'); return; }
+    doActie({ actie: 'afspraak', datum, tijd, omschrijving }, 'Vervolgafspraak gezet.');
   };
 
   window.__lpmQr = async (code) => {
@@ -184,7 +237,8 @@
       const status = esc(STATUS_LABEL[l.status] || l.status || '');
       const bron = esc(l.bron || '');
       const datum = l.aangemaakt ? esc(String(l.aangemaakt).slice(0, 10)) : '';
-      return `<tr>
+      const naamJs = String(l.naam || l.email || '').replace(/'/g, "\\'");
+      return `<tr style="cursor:pointer" onclick="window.__lpmOpen('${esc(l.id)}','${esc(naamJs)}')">
         <td style="padding:6px 8px">${naam}</td>
         <td style="padding:6px 8px;color:var(--text-2)">${esc(l.email || '')}</td>
         <td style="padding:6px 8px">${status}</td>
@@ -224,6 +278,65 @@
     </div>`;
   }
 
+  function tijdlijnItems(items) {
+    const rijen = asArr(items);
+    if (rijen.length === 0) return `<div style="color:var(--text-3);font-size:13px">Nog niets vastgelegd.</div>`;
+    const soortLabel = { notitie: 'Notitie', status: 'Status', afspraak: 'Afspraak', call: 'Belpoging', whatsapp: 'WhatsApp', spraakbericht: 'Spraakbericht', ingepland: 'Ingepland', agenda_doorgestuurd: 'Agenda', agenda_herinnering: 'Herinnering' };
+    return rijen.map((it) => {
+      const wanneer = it.tijdstip ? esc(String(it.tijdstip).slice(0, 16).replace('T', ' ')) : '';
+      const wie = it.auteur ? ' · ' + esc(it.auteur) : '';
+      return `<div style="padding:8px 0;border-top:1px solid var(--border)">
+        <div style="font-size:12px;color:var(--text-3)">${esc(soortLabel[it.soort] || it.soort)} · ${wanneer}${wie}</div>
+        <div style="font-size:13px;margin-top:2px">${esc(it.tekst || '')}</div>
+      </div>`;
+    }).join('');
+  }
+
+  function detailModal() {
+    if (!_detail.open) return '';
+    let body;
+    if (_detail.loading && !_detail.data) body = `<div style="padding:16px;color:var(--text-3)">Laden…</div>`;
+    else if (_detail.error) body = `<div style="padding:16px;color:var(--danger)">Kon de tijdlijn niet laden: ${esc(_detail.error)}</div>`;
+    else {
+      const d = _detail.data || {};
+      const vs = d.volgende_stap ? `<div style="background:var(--surface-2);border-radius:8px;padding:8px 10px;font-size:13px;margin-bottom:12px"><b>Volgende stap:</b> ${esc(d.volgende_stap)}</div>` : '';
+      const statusKnop = (s, l) => `<button class="btn btn-sm" onclick="window.__lpmStatus('${s}')" ${_detailBusy ? 'disabled' : ''}>${l}</button>`;
+      body = `
+        ${vs}
+        <div style="margin-bottom:10px">
+          <div style="font-size:12px;color:var(--text-3);margin-bottom:4px">Status</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${statusKnop('nieuw', 'Nieuw')}${statusKnop('opgevolgd', 'Opgevolgd')}${statusKnop('gewonnen', 'Gewonnen')}${statusKnop('verloren', 'Verloren')}
+          </div>
+        </div>
+        <div style="margin-bottom:10px">
+          <div style="font-size:12px;color:var(--text-3);margin-bottom:4px">Notitie</div>
+          <textarea id="lpm-notitie" class="input" rows="2" style="width:100%" placeholder="Wat is er gebeurd?"></textarea>
+          <div style="margin-top:6px"><button class="btn btn-primary btn-sm" onclick="window.__lpmNotitie()" ${_detailBusy ? 'disabled' : ''}>Notitie toevoegen</button></div>
+        </div>
+        <div style="margin-bottom:14px">
+          <div style="font-size:12px;color:var(--text-3);margin-bottom:4px">Vervolgafspraak</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <input id="lpm-afspr-datum" class="input" type="date" />
+            <input id="lpm-afspr-tijd" class="input" type="time" />
+            <input id="lpm-afspr-oms" class="input" placeholder="Omschrijving" style="min-width:160px" />
+            <button class="btn btn-sm" onclick="window.__lpmAfspraak()" ${_detailBusy ? 'disabled' : ''}>Inplannen</button>
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--text-3);margin-bottom:2px">Tijdlijn</div>
+        ${tijdlijnItems(d.items)}`;
+    }
+    return `<div style="position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px" onclick="window.__lpmDetailClose()">
+      <div class="card" style="padding:18px;max-width:560px;width:100%;max-height:85vh;overflow:auto" onclick="event.stopPropagation()">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <div style="font-weight:600">${esc(_detail.naam || 'Lead')}</div>
+          <button class="btn btn-sm" onclick="window.__lpmDetailClose()">Sluiten</button>
+        </div>
+        ${body}
+      </div>
+    </div>`;
+  }
+
   function overzichtView() {
     if (!_live.fetched && !_live.loading) fetchMijn(false);
     let body;
@@ -238,6 +351,7 @@
       <p style="margin:0 0 18px;color:var(--text-2);font-size:13px">Je eigen leads, je deel-link en handmatig toevoegen.</p>
       ${body}
       ${qrModal()}
+      ${detailModal()}
     </div>`;
   }
 
