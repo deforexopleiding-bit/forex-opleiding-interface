@@ -23,13 +23,14 @@
 -- (mentoren via PostgREST) worden geraakt. SECURITY INVOKER (geen DEFINER): de
 -- drift-check negeert triggerfuncties sowieso (sectie 5: prorettype <> trigger).
 --
--- CONTROLE VOORAF (beide verwacht 0 rijen):
---   select tgname from pg_trigger
---    where tgrelid = 'public.opvolging_pogingen'::regclass
---      and tgname = 'opvolging_pogingen_tijdlijn_append_only';
---   select tgname from pg_trigger
---    where tgrelid = 'public.opvolging_taken'::regclass
---      and tgname = 'opvolging_taken_leadpot_beschermd';
+-- CONTROLE VOORAF (uitvoerbaar): vóór de eerste run zijn beide 0.
+select
+  (select count(*) from pg_trigger
+     where tgrelid = 'public.opvolging_pogingen'::regclass
+       and tgname = 'opvolging_pogingen_tijdlijn_append_only') as trigger_pogingen,
+  (select count(*) from pg_trigger
+     where tgrelid = 'public.opvolging_taken'::regclass
+       and tgname = 'opvolging_taken_leadpot_beschermd')        as trigger_taken;
 
 begin;
 
@@ -114,21 +115,31 @@ create trigger opvolging_taken_leadpot_beschermd
 
 commit;
 
--- CONTROLE ACHTERAF (elk 1 rij, tgenabled = 'O'):
---   select tgname, tgenabled from pg_trigger
---    where tgrelid = 'public.opvolging_pogingen'::regclass
---      and tgname = 'opvolging_pogingen_tijdlijn_append_only';
---   select tgname, tgenabled from pg_trigger
---    where tgrelid = 'public.opvolging_taken'::regclass
---      and tgname = 'opvolging_taken_leadpot_beschermd';
+-- CONTROLE ACHTERAF (uitvoerbaar): beide triggers aanwezig en enabled, geen resten.
+select
+  (select count(*) from pg_trigger
+     where tgrelid = 'public.opvolging_pogingen'::regclass
+       and tgname = 'opvolging_pogingen_tijdlijn_append_only'
+       and tgenabled = 'O')                                     as trigger_pogingen,
+  (select count(*) from pg_trigger
+     where tgrelid = 'public.opvolging_taken'::regclass
+       and tgname = 'opvolging_taken_leadpot_beschermd'
+       and tgenabled = 'O')                                     as trigger_taken,
+  (select count(*) from public.opvolging_taken
+     where naam = 'Rooktest lead')                              as rooktest_resten;
 
 
 -- ============================================================================
 -- ROOKTEST — bewijst dat een MENTOR (role authenticated + jwt-claims) de
 -- tijdlijn niet kan insertten/updaten/deleten en zijn leadpot-taak niet kan
 -- verwijderen. Draait binnen begin/rollback: laat NIETS staan. Veilig op
--- productie. Verwachte uitvoer: zes 'OK:'-notices, dan 'ALLE ROOKTESTEN
--- GESLAAGD'. Elke andere uitkomst gooit een exception.
+-- productie. Verwachte uitvoer: 'OK:'-notices, dan 'ALLE ROOKTESTEN GESLAAGD'.
+-- Elke andere uitkomst gooit een exception.
+--
+-- STRENG: alleen 'when insufficient_privilege' wordt gevangen (geen 'when
+-- others'), en dan moet de melding 'alleen via service_role' bevatten. RLS geeft
+-- ook 42501; zonder die message-check zou een RLS-weigering een vals-positief
+-- zijn. Elke andere fout propageert en breekt de rooktest af.
 -- ============================================================================
 begin;
 
@@ -138,6 +149,8 @@ declare
   _lead uuid := gen_random_uuid();   -- lead_id heeft geen FK, random mag
   _taak uuid;
   _pog  uuid;
+  _n    integer;
+  _rc   integer;
 begin
   -- Kies een echte leadpot-mentor; anders passeert RLS niet en meet de test niets.
   select p.id into _uid
@@ -166,60 +179,102 @@ begin
                      json_build_object('sub', _uid, 'role', 'authenticated')::text, true);
   perform set_config('role', 'authenticated', true);
 
-  -- 1) INSERT notitie moet falen
+  -- 0) Geldigheid: de testtaak en testnotitie MOETEN zichtbaar zijn voor de
+  --    mentor. Anders raakt een update/delete 0 rijen, faalt niet, en meet de
+  --    rooktest niets (vals-negatief).
+  select count(*) into _n from public.opvolging_taken where id = _taak;
+  if _n <> 1 then
+    raise exception 'ROOKTEST ONGELDIG: testtaak niet zichtbaar voor de mentor (count=%).', _n;
+  end if;
+  select count(*) into _n from public.opvolging_pogingen where id = _pog;
+  if _n <> 1 then
+    raise exception 'ROOKTEST ONGELDIG: testnotitie niet zichtbaar voor de mentor (count=%).', _n;
+  end if;
+
+  -- 1) INSERT notitie moet door de TRIGGER falen
   begin
     insert into public.opvolging_pogingen (taak_id, soort, resultaat, richting, door_user_id, door_naam)
     values (_taak, 'notitie', 'vervalst', 'uit', _uid, 'Niet ik');
     raise exception 'ROOKTEST FOUT: INSERT van notitie als mentor SLAAGDE.';
   exception
-    when insufficient_privilege then raise notice 'OK: INSERT notitie geweigerd (%).', sqlerrm;
-    when others then raise exception 'ROOKTEST FOUT: INSERT faalde om andere reden: % [%].', sqlerrm, sqlstate;
+    when insufficient_privilege then
+      if sqlerrm like '%alleen via service_role%' then
+        raise notice 'OK: INSERT notitie geweigerd door de trigger.';
+      else
+        raise exception 'ROOKTEST FOUT: INSERT geweigerd door iets anders dan de trigger: % [%].', sqlerrm, sqlstate;
+      end if;
   end;
 
-  -- 2) UPDATE notitie moet falen
+  -- 2) UPDATE notitie moet door de TRIGGER falen
   begin
     update public.opvolging_pogingen set resultaat = 'herschreven' where id = _pog;
     raise exception 'ROOKTEST FOUT: UPDATE van notitie als mentor SLAAGDE.';
   exception
-    when insufficient_privilege then raise notice 'OK: UPDATE notitie geweigerd (%).', sqlerrm;
-    when others then raise exception 'ROOKTEST FOUT: UPDATE faalde om andere reden: % [%].', sqlerrm, sqlstate;
+    when insufficient_privilege then
+      if sqlerrm like '%alleen via service_role%' then
+        raise notice 'OK: UPDATE notitie geweigerd door de trigger.';
+      else
+        raise exception 'ROOKTEST FOUT: UPDATE geweigerd door iets anders dan de trigger: % [%].', sqlerrm, sqlstate;
+      end if;
   end;
 
-  -- 3) DELETE notitie moet falen
+  -- 3) DELETE notitie moet door de TRIGGER falen
   begin
     delete from public.opvolging_pogingen where id = _pog;
     raise exception 'ROOKTEST FOUT: DELETE van notitie als mentor SLAAGDE.';
   exception
-    when insufficient_privilege then raise notice 'OK: DELETE notitie geweigerd (%).', sqlerrm;
-    when others then raise exception 'ROOKTEST FOUT: DELETE faalde om andere reden: % [%].', sqlerrm, sqlstate;
+    when insufficient_privilege then
+      if sqlerrm like '%alleen via service_role%' then
+        raise notice 'OK: DELETE notitie geweigerd door de trigger.';
+      else
+        raise exception 'ROOKTEST FOUT: DELETE geweigerd door iets anders dan de trigger: % [%].', sqlerrm, sqlstate;
+      end if;
   end;
 
-  -- 4) DELETE van de leadpot-taak moet falen (anders sleept de cascade de tijdlijn mee)
+  -- 4) DELETE van de leadpot-taak moet door de TRIGGER falen (anders sleept de
+  --    cascade de tijdlijn mee)
   begin
     delete from public.opvolging_taken where id = _taak;
     raise exception 'ROOKTEST FOUT: DELETE van leadpot-taak als mentor SLAAGDE.';
   exception
-    when insufficient_privilege then raise notice 'OK: DELETE leadpot-taak geweigerd (%).', sqlerrm;
-    when others then raise exception 'ROOKTEST FOUT: taak-DELETE faalde om andere reden: % [%].', sqlerrm, sqlstate;
+    when insufficient_privilege then
+      if sqlerrm like '%alleen via service_role%' then
+        raise notice 'OK: DELETE leadpot-taak geweigerd door de trigger.';
+      else
+        raise exception 'ROOKTEST FOUT: taak-DELETE geweigerd door iets anders dan de trigger: % [%].', sqlerrm, sqlstate;
+      end if;
   end;
 
-  -- 5) Herkoppelen (lead_id wijzigen) moet falen
+  -- 5) Herkoppelen (lead_id wijzigen) moet door de TRIGGER falen
   begin
     update public.opvolging_taken set lead_id = gen_random_uuid() where id = _taak;
     raise exception 'ROOKTEST FOUT: lead_id wijzigen op leadpot-taak als mentor SLAAGDE.';
   exception
-    when insufficient_privilege then raise notice 'OK: lead_id wijzigen geweigerd (%).', sqlerrm;
-    when others then raise exception 'ROOKTEST FOUT: reparent-UPDATE faalde om andere reden: % [%].', sqlerrm, sqlstate;
+    when insufficient_privilege then
+      if sqlerrm like '%alleen via service_role%' then
+        raise notice 'OK: lead_id wijzigen geweigerd door de trigger.';
+      else
+        raise exception 'ROOKTEST FOUT: reparent geweigerd door iets anders dan de trigger: % [%].', sqlerrm, sqlstate;
+      end if;
   end;
 
-  -- 6) Controle: een onschuldige kolom (status) MAG de mentor nog wel, zodat we
-  --    niet per ongeluk alles dichtgooien.
-  begin
-    update public.opvolging_taken set status = 'wacht_inplanning' where id = _taak;
-    raise notice 'OK: status wijzigen op leadpot-taak toegestaan voor mentor.';
-  exception
-    when others then raise exception 'ROOKTEST FOUT: status wijzigen werd onterecht geweigerd: % [%].', sqlerrm, sqlstate;
-  end;
+  -- 6) Een onschuldige kolom (status) MAG de mentor nog wel, en moet precies 1
+  --    rij raken (anders dekt de test niets, of gooit hij te veel dicht).
+  update public.opvolging_taken set status = 'wacht_inplanning' where id = _taak;
+  get diagnostics _rc = row_count;
+  if _rc <> 1 then
+    raise exception 'ROOKTEST FOUT: status-update raakte % rijen i.p.v. 1.', _rc;
+  end if;
+  raise notice 'OK: status wijzigen toegestaan voor mentor (1 rij).';
+
+  -- 7) De oorspronkelijke notitie bestaat nog, onveranderd.
+  if not exists (
+    select 1 from public.opvolging_pogingen
+     where id = _pog and soort = 'notitie' and resultaat = 'rooktest basis'
+  ) then
+    raise exception 'ROOKTEST FOUT: de notitie is gewijzigd of verdwenen.';
+  end if;
+  raise notice 'OK: notitie ongewijzigd aanwezig (rooktest basis).';
 
   raise notice 'ALLE ROOKTESTEN GESLAAGD';
 end;
