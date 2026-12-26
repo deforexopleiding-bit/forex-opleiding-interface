@@ -19,7 +19,7 @@
 import { createUserClient } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import {
-  fetchAlleLmsStudenten, ruweTellingEnKoppels, koppelSom, httpStatusVoor,
+  fetchAlleLmsStudenten, ruweTellingEnKoppels, koppelSom, personeelNamen, httpStatusVoor,
 } from './_lib/mentorStudents.js';
 
 function startsaldoVan(row) {
@@ -48,6 +48,7 @@ export default async function handler(req, res) {
     if (ruw === null) {
       return res.status(503).json({ error: 'Sessietelling niet leesbaar (LMS); rapport kan niet.' });
     }
+    const namen = await personeelNamen(); // mentor-id -> naam (faalzacht: lege Map)
 
     const perMentor = new Map(); // mentor_id -> { mentor_id, totaal, veranderd, min, max, voorbeeld_ids }
     let totaalStudenten = 0;
@@ -64,7 +65,11 @@ export default async function handler(req, res) {
 
       const mentorId = r.mentor_id ? String(r.mentor_id) : 'geen_mentor';
       let m = perMentor.get(mentorId);
-      if (!m) { m = { mentor_id: mentorId, totaal: 0, veranderd: 0, min_verschil: null, max_verschil: null, voorbeeld_ids: [] }; perMentor.set(mentorId, m); }
+      if (!m) {
+        const naam = mentorId === 'geen_mentor' ? 'Geen mentor' : (namen.get(mentorId) || mentorId);
+        m = { mentor_id: mentorId, mentor_naam: naam, totaal: 0, veranderd: 0, min_verschil: null, max_verschil: null, voorbeeld_ids: [] };
+        perMentor.set(mentorId, m);
+      }
       m.totaal += 1;
       totaalStudenten += 1;
       if (verschil !== 0) {

@@ -92,8 +92,11 @@ B7. **Verlengingenlijst (6 calls of minder)** — GELEVERD (PR voor B7). Keuze A
    - `modules/klanten-v2/views/leadpot-verlengingen-v2.js` + nav-tab "Mijn leadpot
      > Verlengingen".
    - `api/leadpot-verleng-diff.js`: ALLEEN-LEZEN vóór/na-rapport (admin,
-     `students.all.view`), per mentor hoeveel studenten een andere calls_done
-     krijgen + min/max, alleen ids/aantallen. Op de PR-preview te draaien.
+     `students.all.view`), per mentor (met `mentor_naam`) hoeveel studenten een
+     andere calls_done krijgen + min/max; student-niveau alleen ids/aantallen.
+   - `modules/klanten-v2/views/leadpot-voorna-v2.js` + TIJDELIJKE nav-tab "Leadpot
+     > Voor-na calls" (super_admin/manager): toont dat rapport met één klik.
+     Samen met het diff-endpoint te verwijderen na de merge-beoordeling.
    - Regels: actieve student = `eind_datum` leeg of ≥ vandaag (Brussel) én niet
      geannuleerd; mentorship met totaal in de lijst bij calls over ≤ 6 (oplopend);
      membership (`product_soort` membership OF `calls_totaal`=0) bij einde binnen
