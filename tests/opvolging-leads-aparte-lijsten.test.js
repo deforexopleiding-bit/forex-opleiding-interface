@@ -234,6 +234,11 @@ test('import aparte lijst zonder migratie: 503, er wordt niets geschreven; algem
 
 test('import aparte lijst: voorvertoning schrijft niets, bevestigen maakt lijst + kaarten (alles vandaag)', async (t) => {
   t.after(() => mock.reset());
+  // Klok vastzetten op een werkdag (di 27 okt 2026). De algemene pot schuift een
+  // weekenddag naar de eerstvolgende werkdag, de aparte lijst niet; alleen op een
+  // werkdag zijn beide due-datums gelijk. Zonder dit faalt de test elk weekend.
+  // Alleen Date wordt nagebootst; de importer-logica blijft ongemoeid.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-27T10:00:00Z') });
   const db = basisDb();
   const h = await laad('api/opvolging-leads-import.js', db);
   const r0 = nepRes();
