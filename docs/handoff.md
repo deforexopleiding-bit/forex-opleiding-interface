@@ -77,16 +77,32 @@ f. **Vervolgafspraak inplannen** — datum, tijd en korte omschrijving. Zichtbaa
 g. **Events** — €50 incl. btw per aanwezige mentor op het uitbetalingsrapport.
    Hoort bij Fase C (commissie/uitbetaling).
 
-B7. **Verlengingenlijst (6 calls of minder)** — volgens de vastgelegde besluiten:
-   actieve student = `eind_datum` leeg of ≥ vandaag (Brussel) én niet
-   `hlms_student_is_geannuleerd`; `product_soort` mentorship/membership (met
-   `membership_type`-fallback); `calls_totaal=0` = membership; mentorship zonder
-   totaal = "totaal onbekend" (niet in de ≤6-lijst). Mentor-koppeling via
-   `getMentorLmsKoppeling`. **Vereist**: `api/_lib/mentorStudents.js` uitbreiden
-   zodat koppel-sessies (`hlms_koppel_lid`) meetellen in "calls over"
-   (`telSessiesPerStudent` telt die nu NIET). Bekende LMS-bug: in dfo-lms telt
-   `performance/studenten-page.tsx` de koppels ook niet mee bij calls-over —
-   documenteren, niet nu fixen.
+B7. **Verlengingenlijst (6 calls of minder)** — GELEVERD (PR voor B7). Keuze A:
+   de koppel-telling zit in de gedeelde helper, dus alle schermen tellen gelijk.
+   - `api/_lib/mentorStudents.js`: `fetchKoppelLeden` (koppels via
+     `hlms_koppel_lid`), `ruweTellingEnKoppels` + `koppelSom` (gedeelde kern),
+     `telSessiesPerStudent` nu KOPPEL-BEWUST (sessies van alle leden, ontdubbeld
+     op sessie-id, duurgewogen 90 min = 2), `fetchGeannuleerd`
+     (`hlms_student_annulering`). `mapLmsStudentRow` kreeg `calls_total_raw` (null
+     = onbekend, 0 = membership). Fail-soft: koppel-/annulering-leesfout valt terug
+     op solo/niet-geannuleerd (warn), sessie-leesfout blijft `null` (telling
+     ontbreekt).
+   - `api/_lib/leadpot-verlengingen.js` (PURE): categorieen + `bouwVerlengingenlijst`.
+   - `api/leadpot-verlengingen.js` (GET, dual-gate self/admin): de lijst.
+   - `modules/klanten-v2/views/leadpot-verlengingen-v2.js` + nav-tab "Mijn leadpot
+     > Verlengingen".
+   - `api/leadpot-verleng-diff.js`: ALLEEN-LEZEN vóór/na-rapport (admin,
+     `students.all.view`), per mentor hoeveel studenten een andere calls_done
+     krijgen + min/max, alleen ids/aantallen. Op de PR-preview te draaien.
+   - Regels: actieve student = `eind_datum` leeg of ≥ vandaag (Brussel) én niet
+     geannuleerd; mentorship met totaal in de lijst bij calls over ≤ 6 (oplopend);
+     membership (`product_soort` membership OF `calls_totaal`=0) bij einde binnen
+     90 dagen; mentorship zonder totaal = "totaal onbekend" onderaan.
+   - **Bekende LMS-bug (NIET gefixt, met opzet)**: in dfo-lms telt
+     `src/features/performance/studenten-page.tsx` (via `performance-data.ts`) de
+     koppel-sessies NIET mee bij calls-over, dus het LMS-scherm toont voor een
+     gekoppelde student te veel calls over. Alleen het CRM is nu koppel-bewust.
+     Apart op te pakken in de dfo-lms-repo.
 
 ## Volgorde van de vervolg-PR's (elk los, met groene test-run)
 
