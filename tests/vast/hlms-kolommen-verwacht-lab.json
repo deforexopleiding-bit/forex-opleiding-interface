@@ -4,10 +4,14 @@
     "hlms_checkin_campagne": "dfo-lms-prototype supabase/hlms_checkin.sql (27 okt 2026, nog niet gedraaid bij het schrijven)",
     "hlms_checkin_toewijzing": "dfo-lms-prototype supabase/hlms_checkin.sql (27 okt 2026, nog niet gedraaid bij het schrijven)",
     "hlms_trustpilot_campagne": "dfo-lms-prototype supabase/hlms_trustpilot.sql (16 nov 2026, nog niet gedraaid bij het schrijven)",
-    "hlms_trustpilot_status": "dfo-lms-prototype supabase/hlms_trustpilot.sql (16 nov 2026, nog niet gedraaid bij het schrijven)"
+    "hlms_trustpilot_status": "dfo-lms-prototype supabase/hlms_trustpilot.sql (16 nov 2026, nog niet gedraaid bij het schrijven)",
+    "hlms_koppel_lid": "dfo-lms-prototype src/lib/supabase/hlms-koppel.ts (koppels: twee studenten, een traject). Gelezen door B7 (api/_lib/mentorStudents.js) voor de koppel-bewuste call-telling, 26 dec 2026.",
+    "hlms_student_annulering": "dfo-lms-prototype supabase/hlms_annulering_sluitend.sql (21 okt 2026). Gelezen door B7 (api/_lib/mentorStudents.js) voor het annulering-signaal, 26 dec 2026."
   },
   "hlms_checkin_campagne": "id, slug, naam, inhoud_versie, status, doelgroep_regel, opties, live_op, live_door, aangemaakt_op, gewijzigd_op",
   "hlms_checkin_toewijzing": "id, campagne_id, student_id, code, sessie, is_test, status, huidige_stap, antwoorden, inhoud_versie, opties, signaal_id, popup_gezien_op, gestart_op, laatst_opgeslagen_op, verstuurd_op, aangemaakt_op",
   "hlms_trustpilot_campagne": "id, slug, naam, status, start_op, einde_op, opties, test_emails, live_op, live_door, aangemaakt_op, gewijzigd_op",
-  "hlms_trustpilot_status": "id, campagne_id, student_id, status, keer_getoond, eerst_getoond_op, laatst_getoond_op, keer_later, laatst_later_op, review_link_geklikt_op, niet_meer_tonen_op, trustpilot_naam, bevestigd_op, is_test, aangemaakt_op, gewijzigd_op"
+  "hlms_trustpilot_status": "id, campagne_id, student_id, status, keer_getoond, eerst_getoond_op, laatst_getoond_op, keer_later, laatst_later_op, review_link_geklikt_op, niet_meer_tonen_op, trustpilot_naam, bevestigd_op, is_test, aangemaakt_op, gewijzigd_op",
+  "hlms_koppel_lid": "id, koppel_id, student_id, aangemaakt_op",
+  "hlms_student_annulering": "id, student_id, crm_cancellation_id, geannuleerd_op, reden, door, incasso, opties"
 }
