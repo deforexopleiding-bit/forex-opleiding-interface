@@ -80,6 +80,10 @@ export const FUNNEL_VARIANTEN = Object.freeze([
   'event-5',
   'event-6',
   'event-7',
+  // 2026-12-28: vaste-masterclass-funnels /event-8 (donker, "Leer de markten begrijpen")
+  // en /event-9 (licht, "Aan tafel in Gent").
+  'event-8',
+  'event-9',
 ]);
 
 export const VARIANT_INFO = Object.freeze({
@@ -120,6 +124,8 @@ export const VARIANT_INFO = Object.freeze({
   'event-5':                { label: 'Event · event-5 (donker, direct)', groep: 'events' },
   'event-6':                { label: 'Event · event-6 (licht, uitnodiging)', groep: 'events' },
   'event-7':                { label: 'Event · event-7 (donker, roadmap)', groep: 'events' },
+  'event-8':                { label: 'Event · event-8 (donker, markten begrijpen)', groep: 'events' },
+  'event-9':                { label: 'Event · event-9 (licht, aan tafel)', groep: 'events' },
 });
 
 /**
@@ -129,7 +135,7 @@ export const VARIANT_INFO = Object.freeze({
  *                     (uniek op e-mail; toegelaten wint van afgewezen);
  *   Geboekt         = event_attendees met source = variant (uniek op e-mail).
  */
-export const EVENT_VARIANTEN = Object.freeze(['event-1', 'event-2', 'event-forex-1', 'event-3', 'event-4', 'event-5', 'event-6', 'event-7']);
+export const EVENT_VARIANTEN = Object.freeze(['event-1', 'event-2', 'event-forex-1', 'event-3', 'event-4', 'event-5', 'event-6', 'event-7', 'event-8', 'event-9']);
 const EVENT_FUNNEL_SET = new Set(EVENT_VARIANTEN);
 
 /**

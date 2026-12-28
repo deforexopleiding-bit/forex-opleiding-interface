@@ -4548,6 +4548,9 @@
     { bron: 'event-5',               naam: 'Event · event-5 (donker, direct)',       product: 'events', route: 'https://deforexopleiding.nl/event-5', status: 'actief' },
     { bron: 'event-6',               naam: 'Event · event-6 (licht, uitnodiging)',   product: 'events', route: 'https://deforexopleiding.nl/event-6', status: 'actief' },
     { bron: 'event-7',               naam: 'Event · event-7 (donker, roadmap)',      product: 'events', route: 'https://deforexopleiding.nl/event-7', status: 'actief' },
+    // 2026-12-28: vaste-masterclass-funnels /event-8 + /event-9, zelfde aanmeldflow als event-1 … event-7.
+    { bron: 'event-8',               naam: 'Event · event-8 (donker, markten begrijpen)', product: 'events', route: 'https://deforexopleiding.nl/event-8', status: 'actief' },
+    { bron: 'event-9',               naam: 'Event · event-9 (licht, aan tafel)',     product: 'events', route: 'https://deforexopleiding.nl/event-9', status: 'actief' },
     { bron: 'website',               naam: 'Hoofdsite (algemeen)', product: '—',      route: 'https://deforexopleiding.nl',                       status: 'actief' },
   ];
   async function fetchFunnels(force) {
