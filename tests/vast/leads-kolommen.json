@@ -1,0 +1,36 @@
+{
+  "_meta": {
+    "tabel": "public.leads",
+    "doel": "Bron van waarheid voor de kolommen die endpoints van de leads-tabel MOGEN lezen, zodat een lezer die een niet-bestaande kolom vraagt in de test valt i.p.v. pas in productie (zoals tests/hlms-lezers-kloppen.test.js dat voor het LMS doet).",
+    "herkomst": "AFGELEID uit de repo op 2026-12-28 (de union van kolommen die bestaande api/-endpoints uit leads selecteren + de kolommen die docs/sql-migrations aan leads toevoegen). Dit is NOG GEEN meting op information_schema. Vervang deze lijst door een echte meting met de query in _meta.meet_query en hernoem naar leads-kolommen-<jjjjmmdd>.json wanneer die beschikbaar is; een repo is geen schema.",
+    "meet_query": "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='leads' ORDER BY column_name;",
+    "waarschuwing": "Deze toets vangt een TIKFOUT of een FANTOOMKOLOM (een lezer vraagt iets dat de repo nergens kent). Hij vangt NIET of een migratie in productie daadwerkelijk gedraaid is: een kolom die hier staat maar in de prod-DB ontbreekt, komt hier door en valt pas in de live-foutmelding om. Daarvoor is api/leadpot-totaal.js aangepast om de echte Supabase-fout (code + message) terug te geven."
+  },
+  "leads": [
+    "id",
+    "naam",
+    "voornaam",
+    "achternaam",
+    "email",
+    "telefoon",
+    "telefoon_e164",
+    "bron",
+    "sub_bron",
+    "traject",
+    "status",
+    "kwalificatie",
+    "aangemaakt",
+    "bijgewerkt",
+    "afspraak_op",
+    "eigenaar_id",
+    "eigenaar_via_link_op",
+    "verwijderd_op",
+    "customer_id",
+    "afwijzer",
+    "toestemming",
+    "advertentie_toestemming",
+    "source_ref",
+    "fbc",
+    "fbp"
+  ]
+}

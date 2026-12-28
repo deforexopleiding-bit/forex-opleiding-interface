@@ -37,13 +37,30 @@ function legeTeller(id, naam) {
   return { id, naam, totaal: 0, nieuw: 0, opgevolgd: 0, gewonnen: 0, verloren: 0 };
 }
 
+/** Bouw een Error die de ECHTE PostgREST-oorzaak meedraagt (code + message +
+ *  hint). Dit endpoint is beheerder-only (super_admin/admin/manager; de rest
+ *  krijgt 403 vóór de query), dus die details mogen naar de client: zo zien we
+ *  in de foutmelding van de view meteen wát er misging — bijv. een ontbrekende
+ *  kolom (42703) i.p.v. de nietszeggende "Kon het overzicht niet laden". */
+function supaFout(bij, error) {
+  const e = new Error(error?.message || 'onbekende databasefout');
+  e.supabase = {
+    bij,
+    code: error?.code || null,
+    message: error?.message || null,
+    details: error?.details || null,
+    hint: error?.hint || null,
+  };
+  return e;
+}
+
 /** Haal ALLE rijen op door te pagineren met .range(). makeQuery() geeft telkens
  *  een verse, geordende query terug (orde moet stabiel zijn voor paginatie). */
-async function pagineerAlles(makeQuery) {
+async function pagineerAlles(bij, makeQuery) {
   const out = [];
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await makeQuery().range(from, from + PAGE - 1);
-    if (error) throw new Error(error.message);
+    if (error) throw supaFout(bij, error);
     const chunk = data || [];
     out.push(...chunk);
     if (chunk.length < PAGE) break;
@@ -91,11 +108,11 @@ export default async function handler(req, res) {
 
   try {
     // Alle gefilterde leads (exacte tellers; tabel straks begrensd op TOON_MAX).
-    const rows = await pagineerAlles(gefilterd);
+    const rows = await pagineerAlles('leads', gefilterd);
 
     // Dropdown-opties: alle eigenaars + bronnen over NIET-verwijderde leads, los
     // van de huidige filter (stabiele keuzelijst). Ook gepagineerd.
-    const optRows = await pagineerAlles(() =>
+    const optRows = await pagineerAlles('leads-opties', () =>
       supabaseAdmin.from('leads').select('eigenaar_id, bron').is('verwijderd_op', null).order('id', { ascending: true }));
     const eigenaarIds = [...new Set(optRows.map((r) => r.eigenaar_id).filter(Boolean))];
     const bronnen = [...new Set(optRows.map((r) => String(r.bron || '').trim()).filter(Boolean))].sort();
@@ -106,7 +123,7 @@ export default async function handler(req, res) {
       const deel = eigenaarIds.slice(i, i + 500);
       if (!deel.length) break;
       const pr = await supabaseAdmin.from('profiles').select('id, full_name, email').in('id', deel);
-      if (pr.error) throw new Error('profiles: ' + pr.error.message);
+      if (pr.error) throw supaFout('profiles', pr.error);
       for (const p of pr.data || []) naamVan.set(p.id, p.full_name || p.email || '(onbekend)');
     }
     const mentoren = eigenaarIds
@@ -139,7 +156,7 @@ export default async function handler(req, res) {
         .from('lead_eigenaar_audit')
         .select('lead_id, door_user_id, naar_user_id')
         .in('lead_id', deel);
-      if (au.error) throw new Error('audit: ' + au.error.message);
+      if (au.error) throw supaFout('audit', au.error);
       for (const a of au.data || []) {
         if (a.door_user_id && a.naar_user_id && a.door_user_id === a.naar_user_id) verzetNaarZelf.add(a.lead_id);
       }
@@ -164,7 +181,16 @@ export default async function handler(req, res) {
       afgekapt: rows.length > leads.length,
     });
   } catch (e) {
-    console.error('[leadpot-totaal]', e?.message || e);
-    res.status(500).json({ error: 'Kon het totaaloverzicht niet laden' });
+    // Beheerder-only endpoint: geef de echte oorzaak terug (Supabase code +
+    // message + hint), zodat de view hem toont en we niet opnieuw hoeven te raden.
+    const d = e && e.supabase;
+    const kort = d
+      ? `${d.bij}: ${[d.code, d.message].filter(Boolean).join(' ')}${d.hint ? ' — ' + d.hint : ''}`.trim()
+      : (e?.message || String(e));
+    console.error('[leadpot-totaal]', kort);
+    res.status(500).json({
+      error: 'Databasefout — ' + kort,
+      detail: d || { bij: null, code: null, message: e?.message || String(e), details: null, hint: null },
+    });
   }
 }
