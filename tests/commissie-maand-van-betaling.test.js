@@ -23,6 +23,16 @@ mock.module(url('api/supabase.js'), { namedExports: { supabaseAdmin: db.client, 
 mock.module(url('api/_lib/requirePermission.js'), { namedExports: { requirePermission: async () => true } });
 const { computeBonusOverview } = await import(url('api/mentor-bonus-overview.js'));
 
+// Vaste klok. De integratietests hieronder rekenen met ymNu() relatief aan
+// "nu" (new Date()), net als computeBonusOverview zelf. Zonder vaste klok is
+// de suite datum-afhankelijk: eind van een lange maand (bv. 29 dec) laat de
+// maand-buckets van de code via setMonth-overflow een maand overslaan
+// (29 dec + 2 mnd => 1 mrt i.p.v. feb), terwijl ymNu wel naar dag 1
+// normaliseert, en dan bestaat de opgevraagde maand niet. Een vaste dag <= 28
+// midden op de dag (09:00 UTC) houdt lokaal en UTC op dezelfde jaar-maand in
+// elke CI-tijdzone en vermijdt die overflow volledig.
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-15T09:00:00Z').getTime() });
+
 const VANDAAG = '2026-10-22';
 const rap = (periode, status, gen) => ({ period_month: periode + '-01', status, generated_at: gen + 'T06:00:00Z' });
 // Rapporten t/m september definitief → bonusmaanden t/m augustus gesloten.
