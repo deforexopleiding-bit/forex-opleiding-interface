@@ -88,6 +88,21 @@ export default async function handler(req, res) {
       .eq('id', appt.id);
   } catch (_) { /* soft — reden-opslag mag nooit de verzetting blokkeren */ }
 
+  // 3b) Bevestig-of-vervalt-guards resetten (fail-soft; kolommen uit die
+  //     migratie). Nieuw tijdstip = opnieuw stempelen, opnieuw bevestiging
+  //     vragen; een eventueel al-vervallen-spoor hoort hier niet meer.
+  try {
+    await supabaseAdmin.from('follow_up_appointments').update({
+      bevestig_deadline_at: null,
+      bevestig_auto_annuleren: null,
+      bevestig_verzoek_sent_at: null,
+      bevestig_herinnering_sent_at: null,
+      bevestigd_via: null,
+      vervallen_sent_at: null,
+      vervallen_intern_sent_at: null,
+    }).eq('id', appt.id);
+  } catch (_) { /* soft — mag de verzetting nooit blokkeren */ }
+
   // 4) Audit (fail-soft).
   try {
     await supabaseAdmin.from('follow_up_events_log').insert({

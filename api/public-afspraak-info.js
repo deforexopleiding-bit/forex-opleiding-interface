@@ -11,7 +11,27 @@
 //   • verzetbaar  = de afspraak staat nog (scheduled) → altijd verzetbaar (met reden)
 //   • annuleerbaar = scheduled én > 2 uur vóór het tijdstip (binnen 2 uur: alleen verzetten)
 
+import { supabaseAdmin } from './supabase.js';
 import { checkSelfserviceSecret, haalAfspraakViaToken, voornaamVan, binnen2Uur } from './_lib/afspraak-selfservice.js';
+
+// Bevestig-of-vervalt-velden los en fail-soft ophalen, zodat de gedeelde
+// token-resolver ongemoeid blijft en de pagina ook werkt als de migratie nog
+// niet gedraaid is (dan simpelweg geen bevestig-info).
+async function leesBevestigInfo(id) {
+  try {
+    const { data } = await supabaseAdmin
+      .from('follow_up_appointments')
+      .select('bevestigd_at, bevestig_deadline_at, bevestig_auto_annuleren')
+      .eq('id', id).maybeSingle();
+    if (!data) return null;
+    return {
+      bevestigd: !!data.bevestigd_at,
+      bevestig_deadline_at: data.bevestig_deadline_at || null,
+      // Bevestigen heeft alleen zin zolang de afspraak staat en nog niet bevestigd is.
+      auto_annuleren: data.bevestig_auto_annuleren === true,
+    };
+  } catch (_) { return null; }
+}
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -27,6 +47,7 @@ export default async function handler(req, res) {
 
   const a = r.appt;
   const actief = a.status === 'scheduled';
+  const bev = await leesBevestigInfo(a.id);
   return res.status(200).json({
     ok: true,
     afspraak: {
@@ -37,6 +58,10 @@ export default async function handler(req, res) {
       actief,                                       // alleen dan verzetbaar
       verzetbaar: actief,                           // verzetten kan altijd zolang gepland (met reden)
       annuleerbaar: actief && !binnen2Uur(a.scheduled_at), // annuleren alleen > 2 uur vooraf
+      // Bevestig-of-vervalt (null als de migratie nog niet draait):
+      bevestigd: bev ? bev.bevestigd : null,
+      bevestigbaar: actief && bev ? !bev.bevestigd : false, // knop tonen?
+      bevestig_deadline_at: bev ? bev.bevestig_deadline_at : null,
     },
   });
 }

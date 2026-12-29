@@ -2576,6 +2576,25 @@
       fetchBronnen(true); // authoritatieve herlaad → draait de optimistische flip terug
     }
   };
+  // Bevestig-of-vervalt-flow aan/uit per bron. Zelfde optimistische flip als
+  // _lsBronVragenlijst. AAN = leads met deze bron krijgen een bevestig-verzoek
+  // en hun afspraak vervalt automatisch als ze niet op tijd bevestigen.
+  window._lsBronBevestigFlow = async function(idx){
+    const b = (_live.bronnen.data?.items || [])[idx]; if (!b) return;
+    const nieuw = !(b.bevestig_flow === true); // default uit → omdraaien
+    b.bevestig_flow = nieuw;
+    if (window.DFO?.render) window.DFO.render();
+    try {
+      await window.KV.authedJson('/api/booking-sources-upsert', {
+        method: 'POST', body: JSON.stringify({ id: b.id, slug: b.slug, label: b.label, actief: b.actief, bevestig_flow: nieuw }),
+      });
+      window.KV.toast(nieuw ? 'Bevestig-flow aangezet voor deze bron.' : 'Bevestig-flow uitgezet voor deze bron.', 'ok');
+      fetchBronnen(true);
+    } catch (e) {
+      window.KV.toast('Wijzigen mislukt: ' + (e?.message || 'onbekend'), 'warn');
+      fetchBronnen(true); // authoritatieve herlaad → draait de optimistische flip terug
+    }
+  };
   window._lsBronRegistreren = async function(idx){
     const b = (_live.bronnen.data?.items || [])[idx]; if (!b) return;
     const suggest = b.slug.charAt(0).toUpperCase() + b.slug.slice(1);
@@ -2647,6 +2666,13 @@
       const vragenlijstCell = b.is_registered
         ? `<span style="font-size:11.5px;font-weight:600;color:${vlAan ? 'var(--emerald)' : 'var(--text-3)'}" title="Wijzigen via Bewerken of bij het toevoegen van een bron">${vlAan ? 'Aan' : 'Uit'}</span>`
         : '<span style="color:var(--text-3);font-size:11px">—</span>';
+      // Bevestig-of-vervalt-flow per bron — directe schakelaar (één klik).
+      const bfAan = b.bevestig_flow === true;
+      const bevestigFlowCell = b.is_registered
+        ? `<button type="button" class="vl-switch${bfAan ? ' on' : ''}" role="switch" aria-checked="${bfAan}" onclick="window._lsBronBevestigFlow(${i})" title="${bfAan ? 'Aan — bevestig-verzoek + automatisch vervallen bij geen bevestiging' : 'Uit — geen bevestig-flow voor deze bron'}">
+            <span class="vl-track"><span class="vl-knob"></span></span><span class="vl-label">${bfAan ? 'Aan' : 'Uit'}</span>
+          </button>`
+        : '<span style="color:var(--text-3);font-size:11px">—</span>';
       return `<tr style="border-bottom:1px solid var(--border)">
         <td style="padding:8px 10px">
           <div style="font-weight:600">${esc(b.label)}</div>
@@ -2655,6 +2681,7 @@
         <td style="padding:8px 10px">${statusBadge}</td>
         <td style="padding:8px 10px">${setterCell}</td>
         <td style="padding:8px 10px">${vragenlijstCell}</td>
+        <td style="padding:8px 10px">${bevestigFlowCell}</td>
         <td style="padding:8px 10px;text-align:right;font-variant-numeric:tabular-nums">${b.calls || 0}</td>
         <td style="padding:8px 10px">
           <div style="display:flex;align-items:center;gap:6px">
@@ -2664,7 +2691,7 @@
         </td>
         <td style="padding:8px 10px;white-space:nowrap">${acties}</td>
       </tr>`;
-    }).join('') : `<tr><td colspan="7" style="padding:44px 20px;text-align:center;color:var(--text-3)">${st.loading ? 'Laden…' : 'Nog geen bronnen — voeg er hieronder één toe.'}</td></tr>`;
+    }).join('') : `<tr><td colspan="8" style="padding:44px 20px;text-align:center;color:var(--text-3)">${st.loading ? 'Laden…' : 'Nog geen bronnen — voeg er hieronder één toe.'}</td></tr>`;
 
     return `
       <div style="padding:12px 14px;background:var(--surface-2);border-radius:var(--r-sm);font-size:12px;color:var(--text-3);line-height:1.55;margin-bottom:12px">
@@ -2687,6 +2714,7 @@
                 <th style="padding:8px 10px">Status</th>
                 <th style="padding:8px 10px">Setter</th>
                 <th style="padding:8px 10px">Vragenlijst</th>
+                <th style="padding:8px 10px">Bevestig-flow</th>
                 <th style="padding:8px 10px;text-align:right">Calls</th>
                 <th style="padding:8px 10px">Link</th>
                 <th style="padding:8px 10px">Acties</th>

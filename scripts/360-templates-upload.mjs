@@ -46,6 +46,7 @@ import { buildComponents, extractBodyVarIndices } from '../api/_lib/wa-template-
 import { getExampleForKey } from '../api/_lib/template-variables.js';
 import { WEBINAR_TEMPLATES, OPVOLG_TEMPLATES_V2 } from '../api/_lib/webinar-templates.js';
 import { SCAN_WA_TEMPLATES } from '../api/_lib/afspraak-scan-templates.js';
+import { BEVESTIG_WA_TEMPLATES } from '../api/_lib/afspraak-bevestig-templates.js';
 
 const D360 = 'https://waba-v2.360dialog.io';
 
@@ -66,6 +67,8 @@ export const VASTE_TEMPLATES = Object.freeze({
   // NIEUWE namen: de oude v1/_1/_2 blijven bestaan en worden niet overschreven.
   scan: Object.keys(SCAN_WA_TEMPLATES),
   webinar_opvolging_v2: Object.keys(OPVOLG_TEMPLATES_V2),
+  // 2026-12-29: bevestig-of-vervalt-flow (api/_lib/afspraak-bevestig-templates.js).
+  bevestig: Object.keys(BEVESTIG_WA_TEMPLATES),
 });
 
 // Klantnummer (onboarding + finance/dunning). De DB-bronnen vullen aan; deze
@@ -154,7 +157,7 @@ export function leesArgs(argv) {
 // Templates die in code gedefinieerd zijn (zelfde rij-vorm als whatsapp_meta_templates).
 // Gebruikt als er voor die naam (nog) geen DB-rij is — zodat nieuwe flows niet eerst
 // een handmatige rij nodig hebben. Een DB-rij gaat altijd voor.
-export const CODE_TEMPLATES = Object.freeze({ ...WEBINAR_TEMPLATES, ...SCAN_WA_TEMPLATES, ...OPVOLG_TEMPLATES_V2 });
+export const CODE_TEMPLATES = Object.freeze({ ...WEBINAR_TEMPLATES, ...SCAN_WA_TEMPLATES, ...OPVOLG_TEMPLATES_V2, ...BEVESTIG_WA_TEMPLATES });
 /** DB-varianten, of anders de code-definitie (als 1 rij). PURE. */
 export function variantenVoor(naam, dbVarianten) {
   if (dbVarianten && dbVarianten.length) return { varianten: dbVarianten, uitCode: false };
