@@ -43,11 +43,23 @@
 // moet in de lijst staan, anders 400 vóór er iets gebeurt. Fingerprint + aantal
 // staan in de batch-audit.
 //
+// LIJST-MODUS (30 dec 2026, kwartaaleinde Q4) = credit_only + scope + verplicht
+// { reden_code, reden, verwachte_datum, bedragen: { [invoice_id]: bedrag } }:
+//   - reden komt per factuur in audit_log ('invoice.credit') en gaat mee naar TL;
+//   - verwachte_datum = de dag die de mens in de preview zag; is het intussen een
+//     andere dag (31 dec -> 1 jan) dan 409 en gebeurt er niets;
+//   - droogloop: true = controleert ook live in Teamleader, boekt nooit iets.
+// Elke credit_only-run: deels betaald, deels gecrediteerd en incasso vallen af,
+// en crediteren loopt via crediteerVeilig (kijkt voor en na een fout in TL).
+// Bij een mislukte of onzekere factuur stopt de batch. Eén live run tegelijk.
+// HET HELE ENDPOINT is alleen voor super_admin (beslissing Jeffrey, 30 dec 2026).
+//
 // Eindstatus per klant (customers[].status):
 //   verlengd_en_gecrediteerd | alleen_gecrediteerd | deels_gecrediteerd |
 //   geblokkeerd (niets veranderd) | overgeslagen (geen facturen in scope) | fout
 // Eindstatus per factuur (customers[].invoices[].status):
-//   zou_crediteren (dry-run) | gecrediteerd | mislukt | niet_uitgevoerd | geweigerd
+//   zou_crediteren (dry-run) | gecrediteerd | mislukt | onzeker | overgeslagen |
+//   niet_uitgevoerd | geweigerd
 //
 // Overig: eigen dry-run-vlag app_settings.crediteer_ronde_dry_run (default
 // AAN; dunning_dry_run blijft onaangeroerd). Audit per batch:
@@ -62,11 +74,13 @@ import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { customerDisplayName } from './_lib/customer-name.js';
 import { creditInvoiceCore } from './_lib/invoice-credit.js';
+import { crediteerVeilig, controleerInTl, laadIncassoBlokkades, incassoReden, isIncassoUitzondering, INCASSO_WOORD } from './_lib/crediteer-veilig.js';
+import { getEffectiveRoles } from './_lib/roles.js';
 import { postponeSubscription, restoreSubscription } from './_lib/subscription-postpone.js';
 import { getClientIp } from './_lib/audit-customer.js';
 import {
   isCrediteerRondeDryRun, selectCreditable, hasScope, openAmountEur, planExtension,
-  todayAmsterdam, OPEN_STATUSES, MAX_ITEMS_PER_CALL, MODE_CREDIT_ONLY, parseScope,
+  todayAmsterdam, OPEN_STATUSES, MAX_ITEMS_PER_CALL, MAX_FACTUREN_LIJST, MODE_CREDIT_ONLY, parseScope,
 } from './_lib/crediteer-ronde-core.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -92,6 +106,29 @@ async function loadInvoices(cid, invoiceIds) {
   return list;
 }
 
+export const REDEN_CODES = ['vervangen', 'beeindigd', 'anders'];
+const TIJDSBUDGET_MS = 200_000;      // daarna geen nieuwe factuur meer starten (maxDuration 300 s)
+const SLOT_KEY = 'crediteer_ronde_slot';
+const SLOT_VERLOOPT_MS = 6 * 60_000;  // langer dan maxDuration: een vastgelopen run geeft het slot vrij
+
+// Eén live run tegelijk (dubbele klik, tweede tabblad). app_settings.key is uniek.
+async function pakSlot(runId) {
+  const nu = new Date();
+  const rij = { key: SLOT_KEY, value: { run_id: runId }, updated_at: nu.toISOString() };
+  const { error } = await supabaseAdmin.from('app_settings').insert(rij);
+  if (!error) return true;
+  if (error.code !== '23505') throw new Error('slot: ' + error.message);
+  const { data, error: uErr } = await supabaseAdmin.from('app_settings')
+    .update({ value: rij.value, updated_at: rij.updated_at }).eq('key', SLOT_KEY)
+    .lt('updated_at', new Date(nu.getTime() - SLOT_VERLOOPT_MS).toISOString()).select('key');
+  if (uErr) throw new Error('slot: ' + uErr.message);
+  return (data || []).length > 0;
+}
+async function laatSlotLos(runId) {
+  try { await supabaseAdmin.from('app_settings').delete().eq('key', SLOT_KEY).eq('value->>run_id', runId); }
+  catch (e) { console.error('[crediteer-ronde-execute] slot loslaten', e?.message || e); }
+}
+
 // Eindstatus per factuur.
 function invoiceStatuses({ creditable, rejected, okIds, errors, dryRun }) {
   const errById = new Map((errors || []).filter((e) => e.scope === 'invoice').map((e) => [e.invoice_id, e.message]));
@@ -110,18 +147,20 @@ function quarterOf(dateIso) {
   return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}`;
 }
 
-async function audit(req, userId, action, payload) {
+async function audit(req, userId, action, payload, entity = null) {
   try {
-    await supabaseAdmin.from('audit_log').insert({
+    const { error } = await supabaseAdmin.from('audit_log').insert({
       user_id    : userId,
       action,
-      entity_type: 'crediteer_ronde',
-      entity_id  : null,
+      entity_type: entity ? 'invoice' : 'crediteer_ronde',
+      entity_id  : entity,
       after_json : payload,
       reason_text: payload.reason_text || null,
       ip_address : getClientIp(req),
     });
-  } catch (e) { console.error('[crediteer-ronde-execute] audit', action, e?.message || e); }
+    if (error) throw new Error(error.message);
+    return true;
+  } catch (e) { console.error('[crediteer-ronde-execute] audit', action, e?.message || e); return false; }
 }
 
 export default async function handler(req, res) {
@@ -136,15 +175,15 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Geen rechten (finance.invoice.credit)' });
   }
 
+  const rollen = await getEffectiveRoles(user.id, supabaseAdmin);
+  if (!rollen.includes('super_admin')) return res.status(403).json({ error: 'Alleen super_admin mag een crediteerronde uitvoeren' });
+
   const body = (req.body && typeof req.body === 'object') ? req.body : {};
   if (body.confirm !== true) {
     return res.status(400).json({ error: 'confirm=true vereist voor deze irreversible actie' });
   }
   const rawItems = Array.isArray(body.items) ? body.items : null;
   if (!rawItems || rawItems.length === 0) return res.status(400).json({ error: 'items (array) verplicht' });
-  if (rawItems.length > MAX_ITEMS_PER_CALL) {
-    return res.status(400).json({ error: `Te veel klanten in één aanroep (max ${MAX_ITEMS_PER_CALL}) — knip de run in batches` });
-  }
   const onlyOverdue = body.only_overdue === true;
   const creditOnly = body.mode === MODE_CREDIT_ONLY;
   if (body.mode != null && !creditOnly) return res.status(400).json({ error: `Onbekende mode '${body.mode}'` });
@@ -156,6 +195,23 @@ export default async function handler(req, res) {
     if (!creditOnly) return res.status(400).json({ error: 'scope-lijst kan alleen met mode credit_only' });
     scope = parseScope(body.scope);
     if (!scope.ok) return res.status(400).json({ error: scope.error });
+  }
+
+  // Lijst-modus: reden verplicht, en alleen op de dag die de mens zag.
+  const lijst = !!scope;
+  const reden = typeof body.reden === 'string' ? body.reden.trim().slice(0, 500) : '';
+  const redenCode = body.reden_code || null;
+  const bedragen = body.bedragen && typeof body.bedragen === 'object' && !Array.isArray(body.bedragen) ? body.bedragen : null;
+  if (lijst) {
+    if (!REDEN_CODES.includes(redenCode)) return res.status(400).json({ error: `reden_code verplicht (${REDEN_CODES.join(' | ')})` });
+    if (reden.length < 5) return res.status(400).json({ error: 'reden verplicht (minstens 5 tekens)' });
+    if (body.verwachte_datum !== todayAmsterdam()) {
+      return res.status(409).json({ error: `Het is vandaag ${todayAmsterdam()}, de lijst is gecontroleerd op ${body.verwachte_datum || 'onbekend'}. Er is niets gecrediteerd. Laad de lijst opnieuw.`, code: 'ANDERE_DAG' });
+    }
+  }
+  const maxKlanten = lijst ? MAX_FACTUREN_LIJST : MAX_ITEMS_PER_CALL;
+  if (rawItems.length > maxKlanten) {
+    return res.status(400).json({ error: `Te veel klanten in één aanroep (max ${maxKlanten}) — knip de run in batches` });
   }
 
   const items = [];
@@ -193,8 +249,13 @@ export default async function handler(req, res) {
     });
   }
   if (items.length === 0) return res.status(400).json({ error: 'Geen geldige items' });
+  if (lijst && items.reduce((n, i) => n + i.invoice_ids.length, 0) > MAX_FACTUREN_LIJST) {
+    return res.status(400).json({ error: `Te veel facturen in één aanroep (max ${MAX_FACTUREN_LIJST})` });
+  }
 
-  const dryRun     = await isCrediteerRondeDryRun();
+  const start      = Date.now();
+  const droogloop  = creditOnly && body.droogloop === true;
+  const dryRun     = droogloop || await isCrediteerRondeDryRun();
   const runId      = typeof body.run_id === 'string' && UUID_RE.test(body.run_id) ? body.run_id : crypto.randomUUID();
   const batchIndex = Number.isInteger(body.batch_index) ? body.batch_index : 1;
   const batchTotal = Number.isInteger(body.batch_total) ? body.batch_total : 1;
@@ -202,15 +263,42 @@ export default async function handler(req, res) {
   const runDate    = runIso.slice(0, 10);
   const runQuarter = quarterOf(runIso);
   const today      = todayAmsterdam();
-  const description = `Crediteerronde ${runQuarter}`;
+  const description = reden || `Crediteerronde ${runQuarter}`;
 
-  await audit(req, user.id, 'crediteer_ronde.batch_start', {
+  // Incasso eerst lezen; lukt dat niet, dan geen ronde (fail-closed).
+  let incasso = null;
+  if (creditOnly) {
+    try { incasso = await laadIncassoBlokkades(supabaseAdmin, items.map((i) => i.customer_id)); }
+    catch (e) {
+      console.error('[crediteer-ronde-execute] incasso', e?.message || e);
+      return res.status(503).json({ error: `Incassocontrole lukte niet, er is niets gecrediteerd: ${e?.message || e}` });
+    }
+  }
+  // Uitzondering op de incassoblokkade: vaste lijst nummers, alleen in de
+  // lijst-modus, met het vinkje en (behalve in de droogloop) het woord INCASSO.
+  const incassoMee = lijst && body.incasso_uitzondering === true && (droogloop || body.incasso_bevestiging === INCASSO_WOORD);
+  const bewustIncasso = (iv) => (incassoMee && isIncassoUitzondering(iv) ? incassoReden(iv, incasso) : null);
+  const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => (incassoMee && isIncassoUitzondering(iv) ? null : incassoReden(iv, incasso)), bedragen } : {};
+
+  const metSlot = creditOnly && !dryRun;
+  if (metSlot) {
+    let gepakt = false;
+    try { gepakt = await pakSlot(runId); } catch (e) { return res.status(503).json({ error: `Kon de ronde niet starten, er is niets gecrediteerd: ${e?.message || e}` }); }
+    if (!gepakt) return res.status(409).json({ error: 'Er loopt al een batch. Wacht tot die klaar is (of 6 minuten) en probeer opnieuw. Deze klik heeft niets gecrediteerd.', code: 'LOOPT_AL' });
+  }
+  try {
+  const startGelogd = await audit(req, user.id, 'crediteer_ronde.batch_start', {
+    reden_code: redenCode, reden: reden || null, droogloop, incasso_uitzondering: incassoMee,
     run_id: runId, batch_index: batchIndex, batch_total: batchTotal, dry_run: dryRun, only_overdue: onlyOverdue,
     mode: creditOnly ? MODE_CREDIT_ONLY : 'extend_and_credit',
     scope_fingerprint: scope?.fingerprint || null, scope_count: scope?.ids.length || null,
     items: items.map((i) => ({ customer_id: i.customer_id, subscription_id: i.subscription_id, invoice_ids: i.invoice_ids, months_override: i.months_override, credit_without_extension: i.credit_without_extension })),
     reason_text: `Crediteerronde ${runQuarter} — batch ${batchIndex}/${batchTotal} gestart (${items.length} klant(en))${dryRun ? ' [dry-run]' : ''}`,
   });
+  if (metSlot && !startGelogd) {
+    return res.status(503).json({ error: 'Kon de start niet vastleggen in audit_log; er is niets gecrediteerd.' });
+  }
+  let gestopt = null;   // reden waarom de rest van deze batch niet meer draait
 
   const summary = {
     total_customers       : items.length,
@@ -247,7 +335,7 @@ export default async function handler(req, res) {
       entry.customer_name = customerDisplayName(cust, '(zonder naam)');
 
       const invs = await loadInvoices(cid, it.invoice_ids);
-      const { creditable, rejected } = selectCreditable(invs, { invoiceIds: it.invoice_ids, onlyOverdue, today });
+      const { creditable, rejected } = selectCreditable(invs, { invoiceIds: it.invoice_ids, onlyOverdue, today, ...selectie });
       entry.rejected = rejected;
       entry.invoices = invoiceStatuses({ creditable, rejected, okIds: new Set(), errors: [], dryRun: false });
       if (creditable.length === 0) {
@@ -259,23 +347,51 @@ export default async function handler(req, res) {
       //    postponeSubscription/restoreSubscription worden hier nooit bereikt.
       if (creditOnly) {
         const ok = [];
-        if (dryRun) {
-          for (const iv of creditable) ok.push({ invoice_id: iv.id, invoice_number: iv.invoice_number, open_amount: openAmountEur(iv), vat_amount: r2(Number(iv.vat_amount) || 0), tl_credit_note_id: null });
-        } else {
-          for (const iv of creditable) {
+        const regels = [];
+        for (const iv of creditable) {
+          const basis = { invoice_id: iv.id, invoice_number: iv.invoice_number || null, open_amount: openAmountEur(iv) };
+          const vat = r2(Number(iv.vat_amount) || 0);
+          let u;
+          if (!gestopt && Date.now() - start > TIJDSBUDGET_MS) gestopt = 'tijd op; neem deze mee in de volgende batch';
+          if (gestopt) u = { status: 'niet_uitgevoerd', reden: gestopt };
+          else if (droogloop) {
             try {
-              const result = await creditInvoiceCore(iv.id, { description, userId: user.id });
-              ok.push({ invoice_id: iv.id, invoice_number: iv.invoice_number, open_amount: openAmountEur(iv), vat_amount: r2(Number(iv.vat_amount) || 0), tl_credit_note_id: result.tl_credit_note_id });
-            } catch (e) {
-              entry.errors.push({ scope: 'invoice', invoice_id: iv.id, invoice_number: iv.invoice_number, message: e?.message || String(e), code: e?.code || null });
-            }
+              const c = await controleerInTl(iv);
+              u = c.ok ? { status: 'zou_crediteren', reden: null } : { status: 'overgeslagen', reden: c.reden };
+            } catch (e) { u = { status: 'mislukt', reden: `Controle in Teamleader lukte niet: ${e?.message || e}` }; }
+          } else if (dryRun) u = { status: 'zou_crediteren', reden: null };
+          else u = await crediteerVeilig(iv, { reden: description, datum: today, userId: user.id });
+
+          if (!dryRun && (u.status === 'mislukt' || u.status === 'onzeker')) gestopt = `batch gestopt na ${iv.invoice_number || iv.id}`;
+          if (u.status === 'mislukt' || u.status === 'onzeker') entry.errors.push({ scope: 'invoice', invoice_id: iv.id, invoice_number: iv.invoice_number, message: u.reden, code: u.status.toUpperCase() });
+          const n = u.nota || {};
+          const regel = { ...basis, status: u.status, reden: u.reden || null, hersteld: !!u.hersteld,
+            creditnotanummer: n.nummer || null, creditnota_datum: n.datum || null,
+            bedrag_incl: u.status === 'gecrediteerd' || u.status === 'zou_crediteren' ? r2(n.incl ?? iv.amount_total) : null,
+            bedrag_excl: u.status === 'gecrediteerd' || u.status === 'zou_crediteren' ? r2(n.excl ?? (Number(iv.amount_total) - vat)) : null };
+          if (u.status === 'gecrediteerd') {
+            const incassoKeuze = bewustIncasso(iv);
+            // De reden per creditnota staat hier (credit_notes heeft er nog geen kolom voor).
+            const gelogd = await audit(req, user.id, 'invoice.credit', {
+              run_id: runId, scope_fingerprint: scope?.fingerprint || null, reden_code: redenCode, reden: description, description,
+              tl_credit_note_id: n.tl_credit_note_id || null, creditnotanummer: regel.creditnotanummer, creditnota_datum: regel.creditnota_datum || today,
+              bedrag_incl: regel.bedrag_incl, bedrag_excl: regel.bedrag_excl, synced: !!u.crm_bijgewerkt, hersteld: !!u.hersteld,
+              incasso_uitzondering: incassoKeuze ? { blokkade: incassoKeuze, bevestigd_met: INCASSO_WOORD, door: user.id, door_email: user.email || null } : null,
+              reason_text: `Factuur ${iv.invoice_number} gecrediteerd (creditnota ${regel.creditnotanummer || n.tl_credit_note_id || '?'}): ${description}${incassoKeuze ? ` [bewust meegenomen ondanks incasso (${incassoKeuze}), bevestigd met ${INCASSO_WOORD}]` : ''}`,
+            }, iv.id);
+            if (!gelogd) { regel.reden = [regel.reden, 'reden niet vastgelegd in audit_log'].filter(Boolean).join('; '); gestopt = 'batch gestopt: audit_log weigert'; }
           }
+          if (u.status === 'gecrediteerd' || u.status === 'zou_crediteren') ok.push({ ...basis, vat_amount: vat, tl_credit_note_id: n.tl_credit_note_id || null });
+          regels.push(regel);
         }
         entry.credited = ok.map((o) => ({ ...o, dry_run: dryRun }));
-        entry.invoices = invoiceStatuses({ creditable, rejected, okIds: new Set(ok.map((o) => o.invoice_id)), errors: entry.errors, dryRun });
+        entry.invoices = [...regels, ...rejected.map((r) => ({ invoice_id: r.invoice_id, invoice_number: r.invoice_number || null, open_amount: null, status: 'geweigerd', reden: r.reden }))];
         summary.credited_invoices += ok.length;
         summary.credited_incl = r2(summary.credited_incl + ok.reduce((s, o) => s + o.open_amount, 0));
-        let status = ok.length === creditable.length ? 'gecrediteerd' : ok.length === 0 ? 'geblokkeerd' : 'deels_gecrediteerd';
+        let status = ok.length === creditable.length ? 'gecrediteerd'
+          : ok.length > 0 ? 'deels_gecrediteerd'
+            : regels.every((r) => r.status === 'overgeslagen') ? 'overgeslagen' : 'geblokkeerd';
+        if (regels.some((r) => r.status === 'onzeker')) status = 'fout';
         if (!dryRun && ok.length > 0) {
           const { error } = await supabaseAdmin.from('dunning_credited_debt').insert(ok.map((o) => ({
             customer_id: cid, invoice_id: o.invoice_id, tl_credit_note_id: o.tl_credit_note_id || null,
@@ -438,11 +554,12 @@ export default async function handler(req, res) {
     scope_fingerprint: scope?.fingerprint || null, scope_count: scope?.ids.length || null,
     customers: customersOut.map((c) => ({
       customer_id: c.customer_id, status: c.status, credited: c.credited.map((x) => x.invoice_id),
-      invoices: c.invoices.map((x) => ({ invoice_id: x.invoice_id, status: x.status, reden: x.reden })),
+      invoices: c.invoices.map((x) => ({ invoice_id: x.invoice_id, status: x.status, reden: x.reden, ...(x.creditnotanummer ? { creditnotanummer: x.creditnotanummer } : {}) })),
       extended: c.extended, reverted: c.reverted, errors: c.errors,
     })),
     reason_text: `Crediteerronde ${runQuarter} — batch ${batchIndex}/${batchTotal}${dryRun ? ' (dry-run)' : ''}${creditOnly ? ' [alleen crediteren]' : ''}: ${sc.gecrediteerd} gecrediteerd, ${sc.verlengd_en_gecrediteerd} verlengd+gecrediteerd, ${sc.alleen_gecrediteerd} alleen gecrediteerd, ${sc.deels_gecrediteerd} deels, ${sc.geblokkeerd} geblokkeerd, ${sc.overgeslagen} overgeslagen, ${sc.fout} fout`,
   });
 
-  return res.status(200).json({ dry_run: dryRun, mode: creditOnly ? MODE_CREDIT_ONLY : 'extend_and_credit', run_id: runId, batch_index: batchIndex, batch_total: batchTotal, summary, customers: customersOut });
+  return res.status(200).json({ dry_run: dryRun, droogloop, gestopt, mode: creditOnly ? MODE_CREDIT_ONLY : 'extend_and_credit', run_id: runId, batch_index: batchIndex, batch_total: batchTotal, summary, customers: customersOut });
+  } finally { if (metSlot) await laatSlotLos(runId); }
 }

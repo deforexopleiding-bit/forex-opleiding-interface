@@ -13,6 +13,12 @@
 //     categorie: betaald | al_gecrediteerd | geen_tl_id | niet_gevonden |
 //                niet_vervallen | test | klant_uitgesloten | andere
 //
+// Body (lijst op factuurnummer, 30 dec 2026):
+//   { mode: 'credit_only', only_overdue?, lijst: [{ factuurnummer, bedrag? }] }
+//   → de server zoekt de ids (exact nummer; nooit gokken), rekent de vingerafdruk
+//     en geeft die terug in scope_check, met per nummer een regel in `lijst`
+//     (status 'kan' | 'valt_af' | 'eerder_gecrediteerd' + creditnotagegevens).
+//
 // Scope: met invoice_ids en/of only_overdue=true toont de preview EXACT de
 // facturen die crediteer-ronde-execute met dezelfde scope zou crediteren
 // (gedeelde selectCreditable). Zonder scope (legacy-aanroep) toont 'ie alle
@@ -39,10 +45,12 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { customerDisplayName } from './_lib/customer-name.js';
+import { laadIncassoBlokkades, incassoReden, isIncassoUitzondering, normNummer, lijktBureaufactuur } from './_lib/crediteer-veilig.js';
+import { getEffectiveRoles } from './_lib/roles.js';
 import {
   isCrediteerRondeDryRun, selectCreditable, openAmountEur, daysOverdue, hasScope,
   todayAmsterdam, planExtension, isUsableSubscription, OPEN_STATUSES, MODE_CREDIT_ONLY,
-  parseScope, rejectCategory,
+  parseScope, rejectCategory, scopeFingerprint, MAX_SCOPE_IDS,
 } from './_lib/crediteer-ronde-core.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,6 +76,37 @@ export default async function handler(req, res) {
   // Vaste scope-lijst: de server groepeert de ids zelf per klant.
   let scope = null;
   const scopeNotFound = [];
+  // Lijst op factuurnummer → ids. Twee facturen met hetzelfde nummer = valt af.
+  let lijst = null;
+  let bedragen = null;
+  if (body.lijst != null) {
+    if (!creditOnly || body.scope != null) return res.status(400).json({ error: 'lijst kan alleen met mode credit_only en zonder scope' });
+    if (!Array.isArray(body.lijst) || !body.lijst.length) return res.status(400).json({ error: 'lijst is leeg' });
+    if (body.lijst.length > MAX_SCOPE_IDS) return res.status(400).json({ error: `lijst te groot (max ${MAX_SCOPE_IDS})` });
+    lijst = body.lijst.map((r) => ({ factuurnummer: String(r?.factuurnummer || '').trim().replace(/^(\d{4})\s*\/\s*(\d+)$/, '$1 / $2'), bedrag: r?.bedrag == null || r.bedrag === '' ? null : Number(r.bedrag), invoice_id: null }));
+    if (lijst.some((r) => !r.factuurnummer || (r.bedrag != null && !Number.isFinite(r.bedrag)))) return res.status(400).json({ error: 'lijst bevat een regel zonder geldig factuurnummer of bedrag' });
+    if (new Set(lijst.map((r) => normNummer(r.factuurnummer))).size !== lijst.length) return res.status(400).json({ error: 'lijst bevat dubbele factuurnummers' });
+    try {
+      const perNummer = new Map();
+      for (let k = 0; k < lijst.length; k += 100) {
+        const { data, error } = await supabaseAdmin.from('invoices').select('id, invoice_number').in('invoice_number', lijst.slice(k, k + 100).map((r) => r.factuurnummer));
+        if (error) throw new Error('factuurnummers: ' + error.message);
+        for (const r of data || []) (perNummer.get(r.invoice_number) || perNummer.set(r.invoice_number, []).get(r.invoice_number)).push(r.id);
+      }
+      bedragen = {};
+      for (const r of lijst) {
+        const ids = perNummer.get(r.factuurnummer) || [];
+        if (ids.length === 1) { r.invoice_id = ids[0]; if (r.bedrag != null) bedragen[ids[0]] = r.bedrag; }
+        else r.reden = ids.length ? `${ids.length} facturen met dit nummer` : 'factuurnummer niet gevonden in het CRM';
+      }
+    } catch (e) {
+      console.error('[crediteer-ronde-preview] lijst', e?.message || e);
+      return res.status(500).json({ error: e?.message || 'Interne fout' });
+    }
+    const ids = lijst.map((r) => r.invoice_id).filter(Boolean);
+    if (!ids.length) return res.status(400).json({ error: 'Geen enkel factuurnummer uit de lijst gevonden' });
+    body.scope = { invoice_ids: ids, fingerprint: scopeFingerprint(ids) };
+  }
   if (body.scope != null) {
     if (!creditOnly) return res.status(400).json({ error: 'scope-lijst kan alleen met mode credit_only' });
     scope = parseScope(body.scope);
@@ -139,7 +178,7 @@ export default async function handler(req, res) {
     // 2) Open facturen van deze klanten.
     const { data: invRows, error: invErr } = await supabaseAdmin
       .from('invoices')
-      .select('id, customer_id, invoice_number, amount_total, amount_paid, credited_amount, vat_amount, issue_date, due_date, status, tl_invoice_id, is_test')
+      .select('id, customer_id, invoice_number, amount_total, amount_paid, credited_amount, vat_amount, issue_date, due_date, status, tl_invoice_id, is_test, deal_id, tl_subscription_id')
       .in('customer_id', activeIds)
       .in('status', OPEN_STATUSES)
       .order('due_date', { ascending: true });
@@ -152,11 +191,18 @@ export default async function handler(req, res) {
     const missing = wantedIds.filter((id) => !haveIds.has(id));
     for (let k = 0; k < missing.length; k += 150) {
       const { data: extra, error: exErr } = await supabaseAdmin.from('invoices')
-        .select('id, customer_id, invoice_number, amount_total, amount_paid, credited_amount, vat_amount, issue_date, due_date, status, tl_invoice_id, is_test')
+        .select('id, customer_id, invoice_number, amount_total, amount_paid, credited_amount, vat_amount, issue_date, due_date, status, tl_invoice_id, is_test, deal_id, tl_subscription_id')
         .in('id', missing.slice(k, k + 150));
       if (exErr) throw new Error('invoices lookup (ids): ' + exErr.message);
       invList.push(...(extra || []));
     }
+
+    // credit_only: dezelfde blokkades als de execute (gooit bij een leesfout).
+    const incasso = creditOnly ? await laadIncassoBlokkades(supabaseAdmin, activeIds) : null;
+    // Lijst-modus: de vaste uitzonderingen vallen niet af maar krijgen `incasso`
+    // mee; het scherm vraagt dan om het vinkje en INCASSO, de execute eist dat ook.
+    const uitzondering = (iv) => (lijst && isIncassoUitzondering(iv) ? incassoReden(iv, incasso) : null);
+    const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => (uitzondering(iv) ? null : incassoReden(iv, incasso)), bedragen } : {};
 
     // 3) Deals + subscriptions per klant.
     // credit_only: abonnementen zijn niet relevant — niet eens ophalen.
@@ -186,7 +232,7 @@ export default async function handler(req, res) {
       const cust = custMap.get(cid);
       const invs = invList.filter((iv) => iv.customer_id === cid);
       const { creditable, rejected } = selectCreditable(invs, {
-        invoiceIds: scopeByCustomer.get(cid), onlyOverdue, today,
+        invoiceIds: scopeByCustomer.get(cid), onlyOverdue, today, ...selectie,
       });
       const invItems = creditable.map((iv) => ({
         id              : iv.id,
@@ -260,7 +306,49 @@ export default async function handler(req, res) {
       };
     }
 
+    // Eén regel per factuurnummer uit de lijst, ook voor wat al gecrediteerd is.
+    let lijstUit = null;
+    if (lijst) {
+      const invById = new Map(invList.map((r) => [r.id, r]));
+      const kan = new Set(items.flatMap((it) => it.invoices.map((i) => i.id)));
+      const afw = new Map(scopeCheck.rejected.map((r) => [r.invoice_id, r]));
+      const eerderIds = scopeCheck.rejected.filter((r) => r.categorie === 'al_gecrediteerd').map((r) => r.invoice_id);
+      const nota = new Map();
+      const log = new Map();
+      for (let k = 0; k < eerderIds.length; k += 100) {
+        const deel = eerderIds.slice(k, k + 100);
+        const [n, a] = await Promise.all([
+          supabaseAdmin.from('credit_notes').select('invoice_id, credit_note_number, credit_note_date, amount_total').in('invoice_id', deel),
+          supabaseAdmin.from('audit_log').select('entity_id, after_json').eq('action', 'invoice.credit').in('entity_id', deel),
+        ]);
+        if (n.error || a.error) throw new Error('creditnota-gegevens: ' + (n.error || a.error).message);
+        for (const r of n.data || []) nota.set(r.invoice_id, r);
+        for (const r of a.data || []) if (r.after_json?.reden_code) log.set(r.entity_id, r.after_json);
+      }
+      lijstUit = lijst.map((r) => {
+        const iv = invById.get(r.invoice_id);
+        const a = afw.get(r.invoice_id);
+        const c = custMap.get(iv?.customer_id);
+        const basis = { factuurnummer: r.factuurnummer, invoice_id: r.invoice_id, customer_id: iv?.customer_id || null,
+          klant: c ? customerDisplayName(c, '(zonder naam)') : a?.customer_name || null,
+          bedrag_incl: iv ? r2(iv.amount_total) : null, bedrag_excl: iv && iv.vat_amount != null ? r2(Number(iv.amount_total) - Number(iv.vat_amount)) : null };
+        if (r.invoice_id && kan.has(r.invoice_id)) return { ...basis, status: 'kan', reden: null, incasso: uitzondering(iv), let_op: !uitzondering(iv) && lijktBureaufactuur(iv) ? 'lijkt een verzamelfactuur voor het incassobureau' : null };
+        const cn = nota.get(r.invoice_id);
+        const l = log.get(r.invoice_id);
+        if (cn || l) {
+          return { ...basis, status: 'eerder_gecrediteerd', via_ronde: !!l, reden: l?.reden || 'al gecrediteerd buiten deze ronde',
+            bedrag_incl: l?.bedrag_incl ?? r2(cn?.amount_total), bedrag_excl: l?.bedrag_excl ?? null,
+            creditnotanummer: cn?.credit_note_number || l?.creditnotanummer || null, creditnota_datum: cn?.credit_note_date || l?.creditnota_datum || null };
+        }
+        return { ...basis, status: 'valt_af', reden: r.reden || a?.reden || 'onbekend' };
+      });
+    }
+    const rollen = creditOnly ? await getEffectiveRoles(user.id, supabaseAdmin) : [];
+
     return res.status(200).json({
+      vandaag: today,
+      mag_uitvoeren: creditOnly ? rollen.includes('super_admin') : undefined,
+      lijst: lijstUit || undefined,
       dry_run: dryRun,
       mode   : creditOnly ? MODE_CREDIT_ONLY : 'extend_and_credit',
       scope  : { only_overdue: onlyOverdue, per_customer_invoice_ids: [...scopeByCustomer.values()].some(Boolean) },

@@ -33,12 +33,12 @@ import { recomputeCreditedAmount } from './creditnote-upsert.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function tlCall(path, body, attempt = 0) {
+async function tlCall(path, body, attempt = 0, timeoutMs = null) {
   await sleep(150);
-  const r = await tlFetch(path, { method: 'POST', body: JSON.stringify(body) });
+  const r = await tlFetch(path, { method: 'POST', body: JSON.stringify(body), ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
   if (r.status === 429 && attempt < 3) {
     await sleep(2000 * Math.pow(2, attempt));
-    return tlCall(path, body, attempt + 1);
+    return tlCall(path, body, attempt + 1, timeoutMs);
   }
   return r;
 }
@@ -79,11 +79,14 @@ export async function creditInvoiceCore(invoiceId, opts = {}) {
   // 2) TL-credit call — MINIMAL body zoals in de handmatige flow.
   const body = { id: inv.tl_invoice_id };
   if (description) body.description = description;
+  // Optioneel (crediteerronde): expliciete creditnotadatum. Zonder = Teamleader kiest.
+  if (opts.creditNoteDate) body.credit_note_date = String(opts.creditNoteDate).slice(0, 10);
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : null;
   console.log('[invoice-credit-core] payload', JSON.stringify(body));
 
   let pr, prText = '';
   try {
-    pr = await tlCall('/invoices.credit', body);
+    pr = await tlCall('/invoices.credit', body, 0, timeoutMs);
     prText = await pr.text().catch(() => '');
   } catch (netErr) {
     console.error('[invoice-credit-core] netwerk', netErr.message);
@@ -104,9 +107,10 @@ export async function creditInvoiceCore(invoiceId, opts = {}) {
   //    finance-invoice-credit.js. Fail-soft: DB kan lagen achter, maar de
   //    TL-credit is al gebeurd, dus we blokkeren de caller niet.
   let synced = false;
+  let nota = null;
   try {
     if (creditId) {
-      const cr = await tlCall('/creditNotes.info', { id: creditId });
+      const cr = await tlCall('/creditNotes.info', { id: creditId }, 0, timeoutMs);
       if (cr.ok) {
         const cn = (await cr.json()).data || {};
         const incl = r2(amt(cn.total?.tax_inclusive) ?? amt(cn.total?.payable) ?? 0);
@@ -122,10 +126,14 @@ export async function creditInvoiceCore(invoiceId, opts = {}) {
           status: cn.status || null,
           updated_at: new Date().toISOString(),
         };
+        nota = { tl_credit_note_id: cn.id, nummer: row.credit_note_number, datum: row.credit_note_date, incl, excl: amt(cn.total?.tax_exclusive) };
         const { data: ex } = await supabaseAdmin.from('credit_notes')
           .select('id').eq('tl_credit_note_id', cn.id).maybeSingle();
-        if (ex) await supabaseAdmin.from('credit_notes').update(row).eq('id', ex.id);
-        else    await supabaseAdmin.from('credit_notes').insert(row);
+        const { error: cnErr } = ex
+          ? await supabaseAdmin.from('credit_notes').update(row).eq('id', ex.id)
+          : await supabaseAdmin.from('credit_notes').insert(row);
+        // 23505: de uurlijkse sync was net eerder; de rij staat er al.
+        if (cnErr && cnErr.code !== '23505') throw new Error('credit_notes opslaan: ' + cnErr.message);
 
         // credited_amount op de factuur herberekenen. Hier stond dezelfde som
         // nog een derde keer uitgeschreven; hij loopt nu via de gedeelde
@@ -168,6 +176,7 @@ export async function creditInvoiceCore(invoiceId, opts = {}) {
     invoice: inv,
     tl_credit_note_id: creditId,
     synced,
+    nota,
     description,
   };
 }

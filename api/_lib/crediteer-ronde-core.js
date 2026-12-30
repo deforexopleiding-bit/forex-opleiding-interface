@@ -18,6 +18,8 @@ import { supabaseAdmin } from '../supabase.js';
 export const DRY_RUN_KEY = 'crediteer_ronde_dry_run';
 export const OPEN_STATUSES = ['open', 'partially_paid', 'overdue'];
 export const MAX_ITEMS_PER_CALL = 5;
+// Lijst-modus (credit_only met reden): per aanroep ten hoogste zoveel facturen.
+export const MAX_FACTUREN_LIJST = 10;
 export const MAX_MONTHS_OVERRIDE = 36;
 // Run-modus 'credit_only': alleen crediteren, NOOIT verlengen/abonnementen
 // aanraken. De execute eist dan expliciete invoice_ids per klant en weigert
@@ -64,7 +66,7 @@ export function hasScope({ invoiceIds, onlyOverdue }) {
 /**
  * @returns {{ creditable: object[], rejected: {invoice_id, reden}[] }}
  */
-export function selectCreditable(invoices, { invoiceIds = null, onlyOverdue = false, today }) {
+export function selectCreditable(invoices, { invoiceIds = null, onlyOverdue = false, today, strikt = false, blokkeer = null, bedragen = null }) {
   const want = Array.isArray(invoiceIds) && invoiceIds.length ? new Set(invoiceIds) : null;
   const creditable = [];
   const rejected = [];
@@ -74,6 +76,13 @@ export function selectCreditable(invoices, { invoiceIds = null, onlyOverdue = fa
     if (!OPEN_STATUSES.includes(iv.status)) return `status ${iv.status}`;
     if (!iv.tl_invoice_id) return 'geen Teamleader-id';
     if (openAmountEur(iv) <= 0) return 'niets meer open';
+    // strikt (credit_only): Teamleader crediteert altijd de HELE factuur, dus een
+    // deels betaalde of deels gecrediteerde factuur gaat nooit mee.
+    if (strikt && (Number(iv.credited_amount) || 0) > 0.005) return 'deels gecrediteerd';
+    if (strikt && (iv.status === 'partially_paid' || (Number(iv.amount_paid) || 0) > 0.005)) return 'deels betaald';
+    const blok = blokkeer ? blokkeer(iv) : null;
+    if (blok) return blok;
+    if (bedragen && iv.id in bedragen && Math.abs(Number(bedragen[iv.id]) - openAmountEur(iv)) > 0.005) return `bedrag wijkt af van de lijst (lijst ${bedragen[iv.id]}, open ${openAmountEur(iv)})`;
     if (onlyOverdue && !(iv.due_date && String(iv.due_date).slice(0, 10) < today)) return 'nog niet vervallen';
     return null;
   };
@@ -140,6 +149,10 @@ export function rejectCategory(inv, reden) {
   if (inv.status === 'paid' || reden === 'niets meer open') return 'betaald';
   if (reden === 'geen Teamleader-id') return 'geen_tl_id';
   if (reden === 'nog niet vervallen') return 'niet_vervallen';
+  if (reden === 'deels betaald') return 'deels_betaald';
+  if (reden === 'deels gecrediteerd') return 'deels_gecrediteerd';
+  if (/^klant: |incassobureau/.test(reden || '')) return 'incasso';
+  if (/^bedrag wijkt af/.test(reden || '')) return 'bedrag_wijkt_af';
   return 'andere';
 }
 

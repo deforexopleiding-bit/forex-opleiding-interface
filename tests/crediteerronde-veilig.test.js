@@ -47,7 +47,7 @@ function nepAdmin() {
         eq: (c, v) => { rows = rows.filter((r) => r[c] === v); return k; },
         in: (c, vs) => { rows = rows.filter((r) => vs.includes(r[c])); return k; },
         is: (c, v) => { rows = rows.filter((r) => (r[c] ?? null) === v); return k; },
-        order: () => k, limit: () => k, range: () => k,
+        order: () => k, limit: () => k, range: () => k, lt: () => k, delete() { op = 'delete'; return k; },
         insert(v) { op = 'insert'; db.inserts.push({ tabel, rows: v }); return k; },
         update(v) { op = 'update'; db.updates.push({ tabel, patch: v }); return k; },
         maybeSingle: async () => ({ data: op === 'select' ? rows[0] ?? null : null, error: null }),
@@ -71,11 +71,23 @@ mock.module(url('api/_lib/invoice-credit.js'), {
   namedExports: {
     creditInvoiceCore: async (id) => {
       volgorde.push('credit');
-      if (failCredits.has(id)) { const e = new Error('Teamleader weigerde de creditnota (HTTP 400).'); e.code = 'TL_REFUSED'; throw e; }
-      credits.push(id); return { tl_credit_note_id: 'cn-' + id };
+      if (failCredits.has(id)) { const e = new Error('Teamleader weigerde de creditnota (HTTP 400).'); e.code = 'TL_REFUSED'; e.tlStatus = 400; throw e; }
+      credits.push(id); return { tl_credit_note_id: 'cn-' + id, synced: true, nota: { tl_credit_note_id: 'cn-' + id, nummer: 'CN ' + id.slice(0, 4), datum: '2026-09-29', incl: 100, excl: 82.64 } };
     },
   },
 });
+// Teamleader zegt: geen creditnota, volledig open. De gevallen waarin dat anders
+// is staan in tests/crediteerlijst.test.js (daar draait ook de echte creditInvoiceCore).
+mock.module(url('api/_lib/teamleader-token.js'), {
+  namedExports: {
+    tlFetch: async (pad, opts) => {
+      const { id } = JSON.parse(opts.body);
+      const iv = (db.tables.invoices || []).find((r) => r.tl_invoice_id === id);
+      return { ok: true, status: 200, json: async () => ({ data: pad === '/creditNotes.list' ? [] : { status: 'outstanding', paid: false, total: { tax_inclusive: { amount: iv?.amount_total }, due: { amount: iv?.amount_total } } } }) };
+    },
+  },
+});
+mock.module(url('api/_lib/creditnote-upsert.js'), { namedExports: { upsertCreditNoteFromTl: async () => ({}), recomputeCreditedAmount: async () => ({}) } });
 mock.module(url('api/_lib/subscription-postpone.js'), {
   namedExports: {
     postponeSubscription: async (sub, months, opts) => {
@@ -96,6 +108,10 @@ mock.module(url('api/_lib/subscription-postpone.js'), {
 const { selectCreditable, planExtension, hasScope, isUsableSubscription, scopeFingerprint, parseScope } = await import(url('api/_lib/crediteer-ronde-core.js'));
 const { default: execute } = await import(url('api/crediteer-ronde-execute.js'));
 const { default: preview } = await import(url('api/crediteer-ronde-preview.js'));
+const { wacht } = await import(url('api/_lib/crediteer-veilig.js'));
+wacht.tussenCalls = 0; wacht.naFout = [0, 0];
+const { todayAmsterdam } = await import(url('api/_lib/crediteer-ronde-core.js'));
+const REDEN = () => ({ reden_code: 'vervangen', reden: 'Vervangen door nieuwe betaalafspraak', verwachte_datum: todayAmsterdam() });
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 1 · PURE KERN
@@ -155,6 +171,7 @@ const LATE2   = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 function resetDb({ dryRunRow }) {
   db.inserts = []; db.updates = []; db.reads = [];
   db.tables = {
+    profiles: [{ id: 'u1', role: 'super_admin' }],
     app_settings: dryRunRow === undefined ? [] : [{ key: 'crediteer_ronde_dry_run', value: dryRunRow }],
     customers: [{ id: C1, first_name: 'Anna', last_name: 'Test', is_test: false }, { id: C2, first_name: 'Bram', last_name: 'Test', is_test: false }],
     invoices: [
@@ -625,13 +642,13 @@ test('execute met scope-lijst: crediteert alleen ids uit de lijst; id buiten de 
   const lijst = [LATE, LATE2, PAID];
   const sc = scopeVan(lijst);
   // Een batch die LATE_X (te laat, niet in de lijst) probeert mee te sturen:
-  let r = await roep(CO({ only_overdue: true, scope: sc, items: [{ customer_id: C1, invoice_ids: [LATE, LATE_X] }] }));
+  let r = await roep(CO({ ...REDEN(), only_overdue: true, scope: sc, items: [{ customer_id: C1, invoice_ids: [LATE, LATE_X] }] }));
   assert.equal(r.status, 400);
   assert.match(r.out.error, /NIET in de scope-lijst/);
   assert.equal(credits.length, 0);
   assert.equal(db.inserts.length, 0, 'geen audit: er is niets gestart');
   // Netjes binnen de lijst (PAID wordt server-side geweigerd → set wordt kleiner):
-  r = await roep(CO({ only_overdue: true, scope: sc, items: [{ customer_id: C1, invoice_ids: [LATE, PAID] }, { customer_id: C2, invoice_ids: [LATE2] }] }));
+  r = await roep(CO({ ...REDEN(), only_overdue: true, scope: sc, items: [{ customer_id: C1, invoice_ids: [LATE, PAID] }, { customer_id: C2, invoice_ids: [LATE2] }] }));
   assert.equal(r.status, 200);
   assert.deepEqual(credits, [LATE, LATE2]);
   assert.equal(postpones.length + restores.length, 0);
@@ -695,5 +712,5 @@ test('UI credit_only: stuurt mode mee en strips abonnementvelden vóór de execu
   assert.match(s, /mode: MODE_CREDIT_ONLY/);
   assert.match(s, /delete i\.subscription_id; delete i\.months_override; delete i\.credit_without_extension;/);
   assert.match(s, /Server bevestigde de modus "alleen crediteren" niet/);
-  assert.match(bron('modules/finance.html'), /finance-crediteer\.js\?v=4/);
+  assert.match(bron('modules/finance.html'), /finance-crediteer\.js\?v=5/);
 });

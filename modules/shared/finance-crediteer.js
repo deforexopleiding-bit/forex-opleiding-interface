@@ -128,6 +128,8 @@
     zou_crediteren : { label: 'zou crediteren', color: 'var(--text-dim)' },
     gecrediteerd   : { label: 'gecrediteerd',   color: '#10b981' },
     mislukt        : { label: 'MISLUKT',        color: '#dc2626' },
+    onzeker        : { label: 'ONZEKER',        color: '#dc2626' },
+    overgeslagen   : { label: 'overgeslagen',   color: '#f59e0b' },
     niet_uitgevoerd: { label: 'niet uitgevoerd', color: '#f59e0b' },
     geweigerd      : { label: 'geweigerd',      color: 'var(--text-faint)' },
   };
@@ -263,7 +265,7 @@
             <p class="cred-subtitle">Startpunt voor de kwartaalronde — selecteer welke klanten je nu gaat crediteren. Klanten met ≥2 open facturen zijn standaard voorgevinkt.</p>
           </div>
           <div style="display:flex;gap:6px;align-items:center">
-            <button class="fin-btn" id="credScopeBtn" type="button" title="Crediteer EXACT een gereviewde lijst factuur-ids (alleen crediteren)"><i class="ti ti-list-check"></i> Scope-lijst laden</button>
+            <button class="fin-btn" id="credScopeBtn" type="button" title="Crediteer precies de facturen uit een CSV met factuurnummers"><i class="ti ti-list-check"></i> Lijst crediteren</button>
             <button class="sr-ibtn" id="credRefreshBtn" type="button" title="Vernieuwen"><i class="ti ti-refresh"></i></button>
           </div>
         </div>
@@ -312,7 +314,7 @@
 
     // Wire.
     state.host.querySelector('#credRefreshBtn')?.addEventListener('click', load);
-    state.host.querySelector('#credScopeBtn')?.addEventListener('click', openScopeLoader);
+    state.host.querySelector('#credScopeBtn')?.addEventListener('click', () => window.FinanceCrediteerLijst.open());
     state.host.querySelectorAll('[data-cred-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.filter = btn.dataset.credFilter || 'all';

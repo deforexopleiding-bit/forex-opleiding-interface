@@ -796,6 +796,14 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   zou moeten zijn = rapport; grootboek OPEN maanden vs stukken (te veel/achter); `bevroren_verschil` apart;
   `vergelijking_open` = voor/na per open maand (totalen + per sale). Tests: tests/commissie-rekenregel.test.js +
   tests/commissie-rekenregel-8-klanten.test.js (echte stand 9 nov, tests/fixtures/commissie-8-klanten.json).
+- Lijst crediteren (30 dec 2026, Jeffrey) — Wanbetalers › Crediteren › "Lijst crediteren" (`modules/shared/finance-crediteerlijst.js`):
+  CSV `factuurnummer,reden_code,reden,open_incl_btw` → preview (`lijst` op nummer, exact, nooit gokken) → droogloop (kijkt live in
+  Teamleader) → batch per klik (eerst 1, dan max 10) → verslag-CSV; lijst opnieuw laden geeft het verslag terug. `crediteer-ronde-execute`
+  is in zijn geheel ALLEEN super_admin. Elke credit_only-run gaat via `api/_lib/crediteer-veilig.js`: vooraf en na een fout kijken in
+  `/creditNotes.list` (nooit blind opnieuw; niet zeker = 'onzeker' en stoppen), deels betaald/deels gecrediteerd en incasso vallen af (uitzondering, eenmalig Q4 2026: `INCASSO_UITZONDERING`, 31 vaste nummers, alleen met vinkje + INCASSO typen, gelogd per factuur; na de ronde leegmaken)
+  (leesfout = geen ronde), creditnotadatum = vandaag (andere dag dan de controle → 409), één live run tegelijk (app_settings
+  `crediteer_ronde_slot`). De reden per creditnota staat in audit_log `invoice.credit` (credit_notes heeft er nog geen kolom voor; plan
+  voor januari). Live aan/uit = app_settings `crediteer_ronde_dry_run`. De oude uuid-scope-lader in finance-crediteer.js is niet meer bereikbaar.
 - Cashbetaling (6 nov 2026, Maxim) — knop "Cashbetaling registreren" op een open factuur (klantdossier ›
   Facturen › factuurdetail + finance-detail-v2). De factuur blijft staan en wordt NOOIT gecrediteerd. Kern
   `api/_lib/cash-betaling.js` → `POST /api/finance-invoice-register-cash` (recht finance.invoice.payment.register):
