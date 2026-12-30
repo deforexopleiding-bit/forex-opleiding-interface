@@ -172,10 +172,11 @@ test('incasso: de bureaufactuur uit een OUDE incassostatus valt af, ook als de k
 });
 
 // ── De vaste uitzonderingslijst (besluit Jeffrey 30 dec 2026). ───────────────
-test('uitzonderingslijst: exact deze 31 nummers', () => {
-  const wil = [2130, 2131, 2133, 2134, 2136, 2137, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151, 1519, 1769, 1968, 2236, 2486, 2016, 2247, 2465, 2079, 2329, 2540];
+test('uitzonderingslijst: exact deze 40 nummers', () => {
+  const wil = [2130, 2131, 2133, 2134, 2136, 2137, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151, 1519, 1769, 1968, 2236, 2486, 2016, 2247, 2465, 2079, 2329, 2540,
+    2052, 2069, 2359, 2413, 2570, 5031, 5039, 5056, 5058];
   assert.deepEqual([...INCASSO_UITZONDERING].sort(), wil.map((n) => `2026/${n}`).sort());
-  assert.equal(INCASSO_UITZONDERING.size, 31);
+  assert.equal(INCASSO_UITZONDERING.size, 40);
 });
 
 // fac(630) = 2026 / 2130 (op de lijst), fac(632) = 2026 / 2132 (niet op de lijst); zelfde klant bij incasso.
