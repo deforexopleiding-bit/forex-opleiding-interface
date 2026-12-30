@@ -124,6 +124,32 @@ export async function fetchAlleLmsStudenten() {
   return out;
 }
 
+/**
+ * Geannuleerde studenten (hlms_student.id) uit hlms_student_annulering. Een
+ * studentsleutel die erin staat is geannuleerd. FAIL-SOFT: lege Set bij een
+ * leesfout (dan tonen we 'm; een gemiste annulering is hinderlijk, niet riskant).
+ * @returns {Promise<Set<string>>}
+ */
+export async function fetchGeannuleerd(studentIds) {
+  const ids = [...new Set((studentIds || []).filter(Boolean).map(String))];
+  const set = new Set();
+  if (!ids.length) return set;
+  const lms = getDfoLmsClient();
+  if (!lms) return set;
+  try {
+    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+      const { data, error } = await lms.from('hlms_student_annulering')
+        .select('student_id').in('student_id', ids.slice(i, i + IN_CHUNK));
+      if (error) throw new Error(error.message);
+      for (const r of data || []) set.add(String(r.student_id));
+    }
+  } catch (e) {
+    console.warn('[mentorStudents] annuleringen lezen (fail-soft):', e?.message || e);
+    return new Set();
+  }
+  return set;
+}
+
 /** Naam per hlms_personeel.id. Faalzacht: lege Map bij een leesfout. */
 export async function personeelNamen() {
   const lms = getDfoLmsClient();
@@ -136,26 +162,77 @@ export async function personeelNamen() {
 }
 
 /**
- * Verbruikte LMS-sessies per student (afgerond + no-show, in eenheden).
- * Faalzacht: `null` bij een leesfout — de aanroeper toont dan alleen het
- * startsaldo en zegt dat de telling ontbreekt.
+ * Koppel-leden per student: `hlms_student.id` → alle lid-id's van zijn koppel
+ * (inclusief zichzelf). Een student zonder koppel staat er NIET in. KOPPELS zijn
+ * twee studenten die samen één traject volgen: één call = één `hlms_sessie`-rij,
+ * maar die telt voor ELK lid (zie dfo-lms/src/lib/supabase/hlms-koppel.ts).
+ * FAIL-SOFT: bij een leesfout een lege Map (de telling valt terug op solo), want
+ * koppels zijn de uitzondering en de hele telling laten falen is erger.
+ * @returns {Promise<Map<string,string[]>>}
+ */
+export async function fetchKoppelLeden(studentIds) {
+  const ids = [...new Set((studentIds || []).filter(Boolean).map(String))];
+  const out = new Map();
+  if (ids.length === 0) return out;
+  const lms = getDfoLmsClient();
+  if (!lms) return out;
+  try {
+    // 1) De koppel-id's van ONZE studenten.
+    const koppelIds = new Set();
+    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+      const { data, error } = await lms.from('hlms_koppel_lid')
+        .select('koppel_id, student_id').in('student_id', ids.slice(i, i + IN_CHUNK));
+      if (error) throw new Error(error.message);
+      for (const r of data || []) if (r.koppel_id) koppelIds.add(String(r.koppel_id));
+    }
+    if (koppelIds.size === 0) return out;
+    // 2) Alle leden van die koppels (partner kan van een andere mentor zijn).
+    const ledenPerKoppel = new Map();
+    const kids = [...koppelIds];
+    for (let i = 0; i < kids.length; i += IN_CHUNK) {
+      const { data, error } = await lms.from('hlms_koppel_lid')
+        .select('koppel_id, student_id').in('koppel_id', kids.slice(i, i + IN_CHUNK));
+      if (error) throw new Error(error.message);
+      for (const r of data || []) {
+        const k = String(r.koppel_id);
+        const arr = ledenPerKoppel.get(k) || [];
+        arr.push(String(r.student_id));
+        ledenPerKoppel.set(k, arr);
+      }
+    }
+    // 3) Elk lid wijst naar de volledige ledenlijst van zijn koppel.
+    for (const leden of ledenPerKoppel.values()) {
+      const uniek = [...new Set(leden)];
+      for (const sid of uniek) out.set(sid, uniek);
+    }
+  } catch (e) {
+    console.warn('[mentorStudents] koppels lezen (fail-soft naar solo):', e?.message || e);
+    return new Map();
+  }
+  return out;
+}
+
+/**
+ * Ruwe sessie-eenheden per student over een id-lijst (afgerond + no-show, gewogen
+ * op duur: max(1, round(duur/45))), ONTDUBBELD op sessie-id. `null` bij leesfout.
  * @returns {Promise<Map<string,{afgerond:number,noShow:number}>|null>}
  */
-export async function telSessiesPerStudent(studentIds) {
-  const ids = [...new Set((studentIds || []).filter(Boolean).map(String))];
-  const map = new Map();
-  if (ids.length === 0) return map;
+async function telRuwOver(ids) {
   const lms = getDfoLmsClient();
   if (!lms) return null;
+  const map = new Map();
+  const gezien = new Set(); // sessie-id's: nooit dubbel tellen
   for (let i = 0; i < ids.length; i += IN_CHUNK) {
     const { data, error } = await lms
       .from('hlms_sessie')
-      .select('student_id, status, duur_minuten')
+      .select('id, student_id, status, duur_minuten')
       .in('student_id', ids.slice(i, i + IN_CHUNK))
       .in('status', ['afgerond', 'no_show'])
       .limit(10000);
     if (error) { console.warn('[mentorStudents] hlms_sessie tellen:', error.message); return null; }
     for (const r of data || []) {
+      const sid = r.id != null ? String(r.id) : null;
+      if (sid) { if (gezien.has(sid)) continue; gezien.add(sid); }
       const k = String(r.student_id);
       const t = map.get(k) || { afgerond: 0, noShow: 0 };
       if (r.status === 'afgerond') t.afgerond += eenhedenVan(r.duur_minuten);
@@ -163,6 +240,53 @@ export async function telSessiesPerStudent(studentIds) {
       map.set(k, t);
     }
   }
+  return map;
+}
+
+/**
+ * De ruwe (per-eigen-id) telling PLUS de koppelmap, over de UNIE van onze
+ * studenten en hun koppelpartners. De gedeelde kern voor zowel de koppel-bewuste
+ * telling als het vóór/na-rapport. `ruw` is `null` bij een sessie-leesfout.
+ * @returns {Promise<{ ruw: Map|null, koppelLeden: Map<string,string[]> }>}
+ */
+export async function ruweTellingEnKoppels(studentIds) {
+  const ids = [...new Set((studentIds || []).filter(Boolean).map(String))];
+  const koppelLeden = await fetchKoppelLeden(ids);
+  const unie = new Set(ids);
+  for (const leden of koppelLeden.values()) for (const sid of leden) unie.add(String(sid));
+  const ruw = ids.length ? await telRuwOver([...unie]) : new Map();
+  return { ruw, koppelLeden };
+}
+
+/** Koppel-gesomde eenheden voor één student: som over alle leden, anders eigen. PURE. */
+export function koppelSom(ruw, koppelLeden, studentId) {
+  const sid = String(studentId);
+  const leden = koppelLeden.get(sid);
+  if (leden && leden.length) {
+    let afgerond = 0; let noShow = 0;
+    for (const lid of leden) {
+      const t = ruw.get(String(lid));
+      if (t) { afgerond += t.afgerond; noShow += t.noShow; }
+    }
+    return { afgerond, noShow };
+  }
+  return ruw.get(sid) || { afgerond: 0, noShow: 0 };
+}
+
+/**
+ * Verbruikte LMS-sessies per student (afgerond + no-show, in eenheden), nu
+ * KOPPEL-BEWUST: voor een gekoppelde student tellen de sessies van ALLE leden
+ * mee (ontdubbeld op sessie-id), zoals de LMS-teller. Faalzacht: `null` bij een
+ * sessie-leesfout — de aanroeper toont dan alleen het startsaldo.
+ * @returns {Promise<Map<string,{afgerond:number,noShow:number}>|null>}
+ */
+export async function telSessiesPerStudent(studentIds) {
+  const ids = [...new Set((studentIds || []).filter(Boolean).map(String))];
+  if (ids.length === 0) return new Map();
+  const { ruw, koppelLeden } = await ruweTellingEnKoppels(ids);
+  if (ruw === null) return null;
+  const map = new Map();
+  for (const sid of ids) map.set(sid, koppelSom(ruw, koppelLeden, sid));
   return map;
 }
 
@@ -190,6 +314,8 @@ export function mapLmsStudentRow(row, telling = null, vandaag = vandaagBrussel()
     onboarding_status : row?.onboarding_status || null,
     calls_1on1_done   : startsaldo + t.afgerond + t.noShow,
     calls_1on1_total  : Math.max(0, Number(row?.calls_totaal ?? 0) || 0),
+    // Ruwe calls_totaal: null = onbekend (onderscheid van 0 = membership). Voor B7.
+    calls_total_raw   : (row?.calls_totaal === null || row?.calls_totaal === undefined) ? null : (Number(row.calls_totaal) || 0),
     calls_telling_ontbreekt: telling === null,
     no_shows          : t.noShow,
     start_datum       : row?.start_datum || null,
