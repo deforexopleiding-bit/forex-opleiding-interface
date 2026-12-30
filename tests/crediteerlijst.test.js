@@ -92,7 +92,7 @@ mock.module(url('api/_lib/subscription-postpone.js'), { namedExports: { postpone
 
 const { default: execute } = await import(url('api/crediteer-ronde-execute.js'));
 const { default: preview } = await import(url('api/crediteer-ronde-preview.js'));
-const { wacht, lijktBureaufactuur } = await import(url('api/_lib/crediteer-veilig.js'));
+const { wacht, lijktBureaufactuur, INCASSO_UITZONDERING } = await import(url('api/_lib/crediteer-veilig.js'));
 const { todayAmsterdam } = await import(url('api/_lib/crediteer-ronde-core.js'));
 wacht.tussenCalls = 0; wacht.naFout = [0, 0];
 
@@ -169,6 +169,68 @@ test('incasso: de bureaufactuur uit een OUDE incassostatus valt af, ook als de k
   const out = await kijk(lijstVan(1, 2));
   assert.deepEqual(out.lijst.map((l) => l.status), ['valt_af', 'kan']);
   assert.match(out.lijst[0].reden, /incassobureau/);
+});
+
+// ── De vaste uitzonderingslijst (besluit Jeffrey 30 dec 2026). ───────────────
+test('uitzonderingslijst: exact deze 31 nummers', () => {
+  const wil = [2130, 2131, 2133, 2134, 2136, 2137, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151, 1519, 1769, 1968, 2236, 2486, 2016, 2247, 2465, 2079, 2329, 2540];
+  assert.deepEqual([...INCASSO_UITZONDERING].sort(), wil.map((n) => `2026/${n}`).sort());
+  assert.equal(INCASSO_UITZONDERING.size, 31);
+});
+
+// fac(630) = 2026 / 2130 (op de lijst), fac(632) = 2026 / 2132 (niet op de lijst); zelfde klant bij incasso.
+const incassoKlant = () => { reset([fac(630), fac(632)]); T.mentor_commissie_incasso = [{ customer_id: K[0], status: 'bij_incasso', reden: 'Overgedragen (factuur 2026/2130)', opgeheven_op: null }]; };
+const JA = { incasso_uitzondering: true, incasso_bevestiging: 'INCASSO' };
+
+test('uitzondering: preview toont de factuur met de incassoreden; een andere factuur van dezelfde klant valt af', async () => {
+  incassoKlant();
+  const [a, b] = (await kijk(lijstVan(630, 632))).lijst;
+  assert.deepEqual([a.status, a.incasso, b.status, b.reden], ['kan', 'factuur voor het incassobureau', 'valt_af', 'klant: bij incasso']);
+});
+
+test('uitzondering live: alleen met vinkje EN het woord INCASSO, en alleen voor nummers op de lijst', async () => {
+  for (const extra of [{}, { incasso_uitzondering: true }, { incasso_bevestiging: 'INCASSO' }, { incasso_uitzondering: true, incasso_bevestiging: 'incasso' }]) {
+    incassoKlant();
+    const r = await batch([630, 632], extra);
+    assert.deepEqual([r.per[F(630)].status, r.per[F(632)].status], ['geweigerd', 'geweigerd'], JSON.stringify(extra));
+    assert.equal(tl.calls.length, 0);
+  }
+  incassoKlant();
+  const r = await batch([630, 632], JA);
+  assert.deepEqual([r.per[F(630)].status, r.per[F(632)].status], ['gecrediteerd', 'geweigerd']);
+  assert.deepEqual(gecrediteerdInTl(), ['tl630']);
+  const log = T.audit_log.find((l) => l.action === 'invoice.credit');
+  assert.deepEqual([log.user_id, log.after_json.incasso_uitzondering.blokkade, log.after_json.incasso_uitzondering.bevestigd_met, log.after_json.incasso_uitzondering.door], ['u1', 'factuur voor het incassobureau', 'INCASSO', 'u1']);
+  assert.match(log.reason_text, /bewust meegenomen ondanks incasso/);
+  assert.equal(T.audit_log.find((l) => l.action === 'crediteer_ronde.batch_start').after_json.incasso_uitzondering, true);
+});
+
+test('uitzondering: droogloop werkt met alleen het vinkje en boekt niets', async () => {
+  incassoKlant();
+  const r = await batch([630, 632], { incasso_uitzondering: true, droogloop: true });
+  assert.deepEqual([r.per[F(630)].status, r.per[F(632)].status], ['zou_crediteren', 'geweigerd']);
+  assert.equal(gecrediteerdInTl().length, 0);
+});
+
+test('uitzondering: alle andere controles blijven (deels betaald in CRM of Teamleader, bestaande creditnota, afwijkend bedrag)', async () => {
+  incassoKlant(); tl.betaald.tl630 = 50;
+  assert.match((await batch([630], JA)).per[F(630)].reden, /deels betaald in Teamleader/);
+  incassoKlant(); tl.notas.push({ id: 'cn-oud', credit_note_number: 'C9', invoice: { type: 'invoice', id: 'tl630' }, total: { tax_inclusive: { amount: 121 } } });
+  assert.match((await batch([630], JA)).per[F(630)].reden, /al een creditnota/);
+  incassoKlant(); T.invoices[0].amount_paid = 21;
+  assert.equal((await batch([630], JA)).per[F(630)].reden, 'deels betaald');
+  incassoKlant(); T.invoices[0].amount_total = 200;
+  assert.match((await batch([630], JA)).per[F(630)].reden, /bedrag wijkt af/);
+  assert.equal(gecrediteerdInTl().length, 0);
+});
+
+test('uitzondering geldt niet buiten de lijst-modus; een gewone factuur krijgt geen incasso-logregel', async () => {
+  incassoKlant();
+  const r = await roep(execute, { mode: 'credit_only', confirm: true, ...JA, items: [{ customer_id: K[0], invoice_ids: [F(630)] }] });
+  assert.equal(r.out.customers[0].invoices[0].status, 'geweigerd');
+  assert.equal(tl.calls.length, 0);
+  reset(); await batch([1], JA);
+  assert.equal(T.audit_log.find((l) => l.action === 'invoice.credit').after_json.incasso_uitzondering, null);
 });
 
 test('incassotabel niet leesbaar → preview 500 en execute 503, niets gecrediteerd', async () => {
@@ -292,6 +354,18 @@ const ui = () => {
   vm.runInNewContext(readFileSync(join(ROOT, 'modules/shared/finance-crediteerlijst.js'), 'utf8'), ctx);
   return ctx.window.FinanceCrediteerLijst._puur;
 };
+
+test('scherm: uitzondering pas mee met het vinkje; gewone facturen eerst en nooit gemengd', () => {
+  const { naarRij, volgendeBatch } = ui();
+  const l = { status: 'kan', incasso: 'klant: bij incasso' };
+  assert.deepEqual([naarRij(l, true, false).uitkomst, naarRij(l, false, true).uitkomst], ['overgeslagen', null]);
+  assert.equal(naarRij(l, true, false).reden, 'niet meegenomen: klant: bij incasso');
+  const i = (nr) => ({ nr, incasso: 'x' }), g = (nr) => ({ nr, incasso: null });
+  const nrs = (rs, n) => [...volgendeBatch(rs, n)].map((r) => r.nr).join();
+  assert.equal(nrs([i(1), g(2), i(3), g(4)], 1), '2');
+  assert.equal(nrs([i(1), g(2), i(3), g(4)], 10), '2,4');
+  assert.equal(nrs([i(1), i(3)], 10), '1,3');
+});
 
 test('CSV lezen: bedragen, aanhalingstekens, puntkomma, BOM; fouten stoppen de lijst', () => {
   const { leesLijst, bedragUit } = ui();

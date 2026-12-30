@@ -74,7 +74,7 @@ import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { customerDisplayName } from './_lib/customer-name.js';
 import { creditInvoiceCore } from './_lib/invoice-credit.js';
-import { crediteerVeilig, controleerInTl, laadIncassoBlokkades, incassoReden } from './_lib/crediteer-veilig.js';
+import { crediteerVeilig, controleerInTl, laadIncassoBlokkades, incassoReden, isIncassoUitzondering, INCASSO_WOORD } from './_lib/crediteer-veilig.js';
 import { getEffectiveRoles } from './_lib/roles.js';
 import { postponeSubscription, restoreSubscription } from './_lib/subscription-postpone.js';
 import { getClientIp } from './_lib/audit-customer.js';
@@ -274,7 +274,11 @@ export default async function handler(req, res) {
       return res.status(503).json({ error: `Incassocontrole lukte niet, er is niets gecrediteerd: ${e?.message || e}` });
     }
   }
-  const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => incassoReden(iv, incasso), bedragen } : {};
+  // Uitzondering op de incassoblokkade: vaste lijst nummers, alleen in de
+  // lijst-modus, met het vinkje en (behalve in de droogloop) het woord INCASSO.
+  const incassoMee = lijst && body.incasso_uitzondering === true && (droogloop || body.incasso_bevestiging === INCASSO_WOORD);
+  const bewustIncasso = (iv) => (incassoMee && isIncassoUitzondering(iv) ? incassoReden(iv, incasso) : null);
+  const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => (incassoMee && isIncassoUitzondering(iv) ? null : incassoReden(iv, incasso)), bedragen } : {};
 
   const metSlot = creditOnly && !dryRun;
   if (metSlot) {
@@ -284,7 +288,7 @@ export default async function handler(req, res) {
   }
   try {
   const startGelogd = await audit(req, user.id, 'crediteer_ronde.batch_start', {
-    reden_code: redenCode, reden: reden || null, droogloop,
+    reden_code: redenCode, reden: reden || null, droogloop, incasso_uitzondering: incassoMee,
     run_id: runId, batch_index: batchIndex, batch_total: batchTotal, dry_run: dryRun, only_overdue: onlyOverdue,
     mode: creditOnly ? MODE_CREDIT_ONLY : 'extend_and_credit',
     scope_fingerprint: scope?.fingerprint || null, scope_count: scope?.ids.length || null,
@@ -366,12 +370,14 @@ export default async function handler(req, res) {
             bedrag_incl: u.status === 'gecrediteerd' || u.status === 'zou_crediteren' ? r2(n.incl ?? iv.amount_total) : null,
             bedrag_excl: u.status === 'gecrediteerd' || u.status === 'zou_crediteren' ? r2(n.excl ?? (Number(iv.amount_total) - vat)) : null };
           if (u.status === 'gecrediteerd') {
+            const incassoKeuze = bewustIncasso(iv);
             // De reden per creditnota staat hier (credit_notes heeft er nog geen kolom voor).
             const gelogd = await audit(req, user.id, 'invoice.credit', {
               run_id: runId, scope_fingerprint: scope?.fingerprint || null, reden_code: redenCode, reden: description, description,
               tl_credit_note_id: n.tl_credit_note_id || null, creditnotanummer: regel.creditnotanummer, creditnota_datum: regel.creditnota_datum || today,
               bedrag_incl: regel.bedrag_incl, bedrag_excl: regel.bedrag_excl, synced: !!u.crm_bijgewerkt, hersteld: !!u.hersteld,
-              reason_text: `Factuur ${iv.invoice_number} gecrediteerd (creditnota ${regel.creditnotanummer || n.tl_credit_note_id || '?'}): ${description}`,
+              incasso_uitzondering: incassoKeuze ? { blokkade: incassoKeuze, bevestigd_met: INCASSO_WOORD, door: user.id, door_email: user.email || null } : null,
+              reason_text: `Factuur ${iv.invoice_number} gecrediteerd (creditnota ${regel.creditnotanummer || n.tl_credit_note_id || '?'}): ${description}${incassoKeuze ? ` [bewust meegenomen ondanks incasso (${incassoKeuze}), bevestigd met ${INCASSO_WOORD}]` : ''}`,
             }, iv.id);
             if (!gelogd) { regel.reden = [regel.reden, 'reden niet vastgelegd in audit_log'].filter(Boolean).join('; '); gestopt = 'batch gestopt: audit_log weigert'; }
           }

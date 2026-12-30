@@ -19,6 +19,7 @@
 
   const MAX_BATCH = 10;               // = MAX_FACTUREN_LIJST op de server
   const WOORD = 'CREDITEER';
+  const WOORD_INCASSO = 'INCASSO';    // extra, alleen als er een incasso-uitzondering in de batch zit
 
   // ── Puur (ook gebruikt door de tests) ────────────────────────────────────
   function csvRijen(tekst) {
@@ -86,6 +87,12 @@
     return [...per].map(([customer_id, invoice_ids]) => ({ customer_id, invoice_ids }));
   }
 
+  /** Gewone facturen eerst; een incasso-uitzondering zit nooit in dezelfde batch als een gewone. */
+  function volgendeBatch(rijen, n) {
+    const gewoon = rijen.filter((r) => !r.incasso);
+    return (gewoon.length ? gewoon : rijen).slice(0, n);
+  }
+
   const csvVeld = (v) => {
     let s = v == null ? '' : String(v);
     if (/^[=+\-@\t]/.test(s) && !/^-?\d/.test(s)) s = "'" + s;   // geen formule in Excel
@@ -103,10 +110,11 @@
   }
 
   // Regel uit de preview → stand in dit venster.
-  function naarRij(l, meeLetOp) {
+  function naarRij(l, meeLetOp, meeIncasso) {
     const r = { ...l, uitkomst: null, droog: null };
     if (l.status === 'eerder_gecrediteerd') r.uitkomst = l.via_ronde ? 'gelukt' : 'overgeslagen';
     else if (l.status === 'valt_af') r.uitkomst = 'overgeslagen';
+    else if (l.incasso && !meeIncasso) { r.uitkomst = 'overgeslagen'; r.reden = `niet meegenomen: ${l.incasso}`; r.wacht_op_keuze = true; }
     else if (l.let_op && !meeLetOp) { r.uitkomst = 'overgeslagen'; r.reden = `niet meegenomen: ${l.let_op}`; r.wacht_op_keuze = true; }
     return r;
   }
@@ -129,7 +137,7 @@
 
   // ── Scherm ───────────────────────────────────────────────────────────────
   let S = null;
-  const leeg = () => ({ bestand: null, lijst: null, fout: null, server: null, rijen: [], meeLetOp: false, bezig: null, melding: null, gedaan: 0, runId: null, stopDroog: false, woord: '', aantal: 1 });
+  const leeg = () => ({ bestand: null, lijst: null, fout: null, server: null, rijen: [], meeLetOp: false, meeIncasso: false, woordIncasso: '', bezig: null, melding: null, gedaan: 0, runId: null, stopDroog: false, woord: '', aantal: 1 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const euro = (n) => '€ ' + (Number(n) || 0).toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const som = (rs) => rs.reduce((t, r) => t + (Number(r.bedrag_incl) || 0), 0);
@@ -151,7 +159,7 @@
     if (!Array.isArray(j.lijst) || j.lijst.length !== S.lijst.regels.length || !j.scope_check) throw new Error('De server verantwoordde niet elke factuur uit de lijst');
     S.server = j;
     S.rijen = j.lijst.map((l) => {
-      const n = naarRij(l, S.meeLetOp);
+      const n = naarRij(l, S.meeLetOp, S.meeIncasso);
       const o = oud.get(l.factuurnummer);
       return behoud(n, o);
     });
@@ -167,7 +175,7 @@
     return { mode: 'credit_only', only_overdue: true, confirm: true, scope: { invoice_ids: ids, fingerprint: S.server.scope_check.fingerprint },
       reden_code: S.lijst.reden_code, reden: S.lijst.reden, verwachte_datum: S.server.vandaag,
       bedragen: Object.fromEntries(S.server.lijst.filter((l) => l.invoice_id).map((l) => [l.invoice_id, S.lijst.regels.find((r) => r.factuurnummer === l.factuurnummer).bedrag])),
-      run_id: S.runId };
+      incasso_uitzondering: S.meeIncasso, run_id: S.runId };
   };
   const perFactuur = (j) => new Map((j.customers || []).flatMap((c) => {
     const uit = (c.invoices || []).map((i) => [i.invoice_id, i]);
@@ -200,14 +208,15 @@
   }
 
   async function crediteer() {
-    if (S.bezig || S.woord !== WOORD || !magLive()) return;
-    const n = Math.min(S.gedaan ? S.aantal : 1, MAX_BATCH);
-    const deel = klaarVoorLive().slice(0, n);
-    if (!deel.length) return;
-    S.woord = ''; S.fout = null; S.melding = null;
+    if (S.bezig || !woordenGoed() || !magLive()) return;
+    const deel = batchNu();
+    const n = deel.length;
+    if (!n) return;
+    const incasso = deel.some((r) => r.incasso) ? { incasso_bevestiging: S.woordIncasso } : {};
+    S.woord = ''; S.woordIncasso = ''; S.fout = null; S.melding = null;
     S.bezig = `Bezig met ${deel.length} ${deel.length === 1 ? 'factuur' : 'facturen'}. Laat dit venster open.`; teken();
     try {
-      const j = await post('/api/crediteer-ronde-execute', { ...basisBody(), items: maakBatch(deel, n) });
+      const j = await post('/api/crediteer-ronde-execute', { ...basisBody(), ...incasso, items: maakBatch(deel, n) });
       if (j.dry_run) throw Object.assign(new Error('Live staat uit, er is niets gecrediteerd'), { geweigerd: true });
       const uit = perFactuur(j);
       const klantFout = new Map((j.customers || []).filter((c) => !(c.invoices || []).length && c.errors?.length).map((c) => [c.customer_id, c.errors[0].message]));
@@ -233,6 +242,8 @@
     S.bezig = null; teken();
   }
 
+  const batchNu = () => volgendeBatch(klaarVoorLive(), Math.min(S.gedaan ? S.aantal : 1, MAX_BATCH));
+  const woordenGoed = () => S.woord === WOORD && (!batchNu().some((r) => r.incasso) || S.woordIncasso === WOORD_INCASSO);
   const magLive = () => !!S.server && S.server.dry_run === false && S.server.mag_uitvoeren === true && klaarVoorLive().length > 0
     && !S.rijen.some((r) => r.uitkomst === 'ONZEKER');
 
@@ -256,7 +267,10 @@
     const ok = klaarVoorLive();
     const letOp = S.server ? S.server.lijst.filter((l) => l.status === 'kan' && l.let_op) : [];
     const tel = (u) => S.rijen.filter((r) => r.uitkomst === u);
-    const n = Math.min(S.gedaan ? S.aantal : 1, ok.length);
+    const incasso = S.server ? S.server.lijst.filter((l) => l.status === 'kan' && l.incasso) : [];
+    const nu = batchNu();
+    const n = nu.length;
+    const metIncasso = nu.some((r) => r.incasso);
     const slot = !S.server ? '' : S.server.mag_uitvoeren !== true ? 'Je account is geen super_admin. Droogloop en crediteren zijn alleen voor super_admin.'
       : S.server.dry_run ? 'Live staat UIT. De droogloop werkt; crediteren kan pas na de SQL die live aanzet (daarna "Stand vernieuwen").'
         : S.rijen.some((r) => r.uitkomst === 'ONZEKER') ? 'Er is een factuur waarvan de uitkomst onzeker is. Kijk eerst in Teamleader en klik dan op "Stand vernieuwen".' : '';
@@ -279,6 +293,8 @@
             </div>
             ${letOp.length ? `<label class="cred-scope-box" style="display:flex;gap:8px;margin-bottom:14px;cursor:pointer"><input type="checkbox" data-cl="letop" ${S.meeLetOp ? 'checked' : ''} ${S.bezig ? 'disabled' : ''} />
               <span><strong>${letOp.length} facturen (${euro(som(letOp))}) lijken een verzamelfactuur voor het incassobureau.</strong> Ze doen standaard niet mee. Vink dit alleen aan als je ze echt wilt crediteren.</span></label>` : ''}
+            ${incasso.length ? `<label class="cred-scope-box" style="display:flex;gap:8px;margin-bottom:14px;cursor:pointer;border-color:#dc2626"><input type="checkbox" data-cl="incasso" ${S.meeIncasso ? 'checked' : ''} ${S.bezig ? 'disabled' : ''} />
+              <span><strong>${incasso.length} facturen (${euro(som(incasso))}) horen bij incasso en staan op de vaste uitzonderingslijst.</strong> Vink aan om ze toch te crediteren. Ze gaan als laatste, en per batch typ je ook ${WOORD_INCASSO}.</span></label>` : ''}
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
               <strong style="font-size:13px">2.</strong>
               <button class="fin-btn" type="button" data-cl="droog" ${S.bezig || !w.length || S.server.mag_uitvoeren !== true ? 'disabled' : ''}>Droogloop (${w.length})</button>
@@ -288,11 +304,12 @@
             </div>
             <div class="cred-scope-box" style="margin-bottom:14px;${magLive() ? 'border-color:#dc2626' : 'opacity:.65'}">
               <div style="font-weight:600;margin-bottom:6px">3. Echt crediteren (niet terug te draaien)</div>
-              <div style="margin-bottom:8px">${ok.length ? `Volgende batch: <strong>${n} ${n === 1 ? 'factuur' : 'facturen'}</strong>, ${euro(som(ok.slice(0, n)))}: ${esc(ok.slice(0, n).map((r) => r.factuurnummer).join(', '))}` : 'Doe eerst de droogloop.'}</div>
+              <div style="margin-bottom:8px">${ok.length ? `Volgende batch: <strong>${n} ${n === 1 ? 'factuur' : 'facturen'}</strong>, ${euro(som(nu))}: ${esc(nu.map((r) => r.factuurnummer).join(', '))}${metIncasso ? '. <strong style="color:#dc2626">Deze horen bij incasso.</strong>' : ''}` : 'Doe eerst de droogloop.'}</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                 <label>Aantal <select data-cl="aantal" ${!S.gedaan || S.bezig ? 'disabled' : ''}>${[1, 5, 10].map((x) => `<option value="${x}" ${(S.gedaan ? S.aantal : 1) === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
                 <label>Typ ${WOORD} <input type="text" data-cl="woord" value="${esc(S.woord)}" autocomplete="off" spellcheck="false" style="width:120px" ${!magLive() || S.bezig ? 'disabled' : ''} /></label>
-                <button class="fin-btn primary" type="button" data-cl="live" ${!magLive() || S.bezig || S.woord !== WOORD ? 'disabled' : ''}>Crediteer ${n} ${n === 1 ? 'factuur' : 'facturen'}</button>
+                ${metIncasso ? `<label>Typ ook ${WOORD_INCASSO} <input type="text" data-cl="woordincasso" value="${esc(S.woordIncasso)}" autocomplete="off" spellcheck="false" style="width:100px" ${!magLive() || S.bezig ? 'disabled' : ''} /></label>` : ''}
+                <button class="fin-btn primary" type="button" data-cl="live" ${!magLive() || S.bezig || !woordenGoed() ? 'disabled' : ''}>Crediteer ${n} ${n === 1 ? 'factuur' : 'facturen'}</button>
               </div>
             </div>
             <table class="cred-scope-rej"><thead><tr><th>Factuur</th><th>Klant</th><th>Bedrag</th><th>Creditnota</th><th>Stand</th></tr></thead><tbody>
@@ -314,12 +331,15 @@
       await vernieuw();
     });
     op('letop', 'change', (ev) => { S.meeLetOp = ev.target.checked; vernieuw(); });
+    op('incasso', 'change', (ev) => { S.meeIncasso = ev.target.checked; S.woordIncasso = ''; vernieuw(); });
     op('droog', 'click', droogloop);
     op('stop', 'click', () => { S.stopDroog = true; });
     op('vernieuw', 'click', () => vernieuw('Stand opgehaald.'));
     op('csv', 'click', download);
     op('aantal', 'change', (ev) => { S.aantal = Number(ev.target.value); teken(); });
-    op('woord', 'input', (ev) => { S.woord = ev.target.value.trim(); el.querySelector('[data-cl="live"]').disabled = S.woord !== WOORD || !magLive() || !!S.bezig; });
+    const knop = () => { el.querySelector('[data-cl="live"]').disabled = !woordenGoed() || !magLive() || !!S.bezig; };
+    op('woord', 'input', (ev) => { S.woord = ev.target.value.trim(); knop(); });
+    op('woordincasso', 'input', (ev) => { S.woordIncasso = ev.target.value.trim(); knop(); });
     op('live', 'click', crediteer);
   }
 
@@ -327,6 +347,6 @@
 
   window.FinanceCrediteerLijst = {
     open() { S = leeg(); teken(); },
-    _puur: { leesLijst, bedragUit, maakBatch, maakVerslag, naarRij, verwerkUitkomst, behoud },
+    _puur: { leesLijst, bedragUit, maakBatch, volgendeBatch, maakVerslag, naarRij, verwerkUitkomst, behoud },
   };
 })();

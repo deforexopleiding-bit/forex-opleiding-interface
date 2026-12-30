@@ -45,7 +45,7 @@
 import { createUserClient, supabaseAdmin } from './supabase.js';
 import { requirePermission } from './_lib/requirePermission.js';
 import { customerDisplayName } from './_lib/customer-name.js';
-import { laadIncassoBlokkades, incassoReden, normNummer, lijktBureaufactuur } from './_lib/crediteer-veilig.js';
+import { laadIncassoBlokkades, incassoReden, isIncassoUitzondering, normNummer, lijktBureaufactuur } from './_lib/crediteer-veilig.js';
 import { getEffectiveRoles } from './_lib/roles.js';
 import {
   isCrediteerRondeDryRun, selectCreditable, openAmountEur, daysOverdue, hasScope,
@@ -199,7 +199,10 @@ export default async function handler(req, res) {
 
     // credit_only: dezelfde blokkades als de execute (gooit bij een leesfout).
     const incasso = creditOnly ? await laadIncassoBlokkades(supabaseAdmin, activeIds) : null;
-    const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => incassoReden(iv, incasso), bedragen } : {};
+    // Lijst-modus: de vaste uitzonderingen vallen niet af maar krijgen `incasso`
+    // mee; het scherm vraagt dan om het vinkje en INCASSO, de execute eist dat ook.
+    const uitzondering = (iv) => (lijst && isIncassoUitzondering(iv) ? incassoReden(iv, incasso) : null);
+    const selectie = creditOnly ? { strikt: true, blokkeer: (iv) => (uitzondering(iv) ? null : incassoReden(iv, incasso)), bedragen } : {};
 
     // 3) Deals + subscriptions per klant.
     // credit_only: abonnementen zijn niet relevant — niet eens ophalen.
@@ -329,7 +332,7 @@ export default async function handler(req, res) {
         const basis = { factuurnummer: r.factuurnummer, invoice_id: r.invoice_id, customer_id: iv?.customer_id || null,
           klant: c ? customerDisplayName(c, '(zonder naam)') : a?.customer_name || null,
           bedrag_incl: iv ? r2(iv.amount_total) : null, bedrag_excl: iv && iv.vat_amount != null ? r2(Number(iv.amount_total) - Number(iv.vat_amount)) : null };
-        if (r.invoice_id && kan.has(r.invoice_id)) return { ...basis, status: 'kan', reden: null, let_op: lijktBureaufactuur(iv) ? 'lijkt een verzamelfactuur voor het incassobureau' : null };
+        if (r.invoice_id && kan.has(r.invoice_id)) return { ...basis, status: 'kan', reden: null, incasso: uitzondering(iv), let_op: !uitzondering(iv) && lijktBureaufactuur(iv) ? 'lijkt een verzamelfactuur voor het incassobureau' : null };
         const cn = nota.get(r.invoice_id);
         const l = log.get(r.invoice_id);
         if (cn || l) {
