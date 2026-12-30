@@ -6,8 +6,10 @@
 
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
+import { createClient } from '@supabase/supabase-js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const url = (p) => pathToFileURL(join(ROOT, p)).href;
@@ -196,4 +198,93 @@ test('periode gebruikt de effectieve-datum .or()-filter', async (t) => {
   assert.match(db._cap.orUsed, /eigenaar_via_link_op\.gte/);
   assert.match(db._cap.orUsed, /eigenaar_via_link_op\.is\.null/);
   assert.match(db._cap.orUsed, /aangemaakt\.gte/);
+});
+
+// ── Regressietoetsen bij de "laadt niet"-bug (dec 2026) ─────────────────────
+// 1) De view toonde alleen "Kon het totaaloverzicht niet laden" — nietszeggend.
+//    Nu geeft het beheerder-only endpoint de ECHTE Supabase-oorzaak terug.
+// 2) De periode gebruikt een .or() met ISO-timestamps (met : en +). Deze toets
+//    pint de EXACTE query-string vast die @supabase/supabase-js naar PostgREST
+//    stuurt, inclusief de or()-encoding — zodat een stille encoding-breuk valt.
+// 3) Een lezer mag geen leads-kolom vragen die de repo nergens kent (tikfout /
+//    fantoomkolom), vergeleken met tests/vast/leads-kolommen.json.
+
+test('databankfout wordt doorgegeven met de echte oorzaak (geen data)', async (t) => {
+  t.after(() => mock.reset());
+  const db = nepDb({
+    ...baseCfg(),
+    leadsError: { code: '42703', message: 'column leads.eigenaar_via_link_op does not exist', hint: null },
+  });
+  const h = await laad({ db });
+  const r = nepRes();
+  await h(req(), r);
+  assert.equal(r._uit.code, 500);
+  const b = r._uit.body;
+  // De echte code + message staan in de (zichtbare) foutmelding.
+  assert.match(b.error, /42703/);
+  assert.match(b.error, /eigenaar_via_link_op does not exist/);
+  // En apart, machine-leesbaar, in detail.
+  assert.equal(b.detail.code, '42703');
+  assert.equal(b.detail.bij, 'leads');
+  assert.equal(b.detail.message, 'column leads.eigenaar_via_link_op does not exist');
+  // Geen leaddata bij een fout.
+  assert.equal(b.leads, undefined);
+});
+
+test('bouwt de exacte PostgREST-query incl. or()-encoding', async (t) => {
+  t.after(() => mock.reset());
+  const calls = [];
+  const fetchSpy = async (u) => {
+    calls.push(String(u));
+    return new Response('[]', { status: 200, headers: { 'Content-Range': '*/0', 'Content-Type': 'application/json' } });
+  };
+  const admin = createClient('https://dummy.supabase.co', 'anon-key', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: fetchSpy },
+  });
+  mock.module(url('api/supabase.js'), {
+    namedExports: { supabaseAdmin: admin, supabase: {}, createUserClient: () => ({}) },
+  });
+  mock.module(url('api/_lib/leadpot-scope.js'), {
+    namedExports: { leadpotBeheerder: async () => ({ uid: 'JEF', isBeheerder: true }) },
+  });
+  const h = (await import(url('api/leadpot-totaal.js') + '?t=' + Math.random())).default;
+  await h(req({ periode: 'maand' }), nepRes());
+
+  // De gefilterde leads-lezing is de enige met een or()-parameter.
+  const rauw = calls.find((u) => /\/rest\/v1\/leads\?/.test(u) && /[?&]or=/.test(u));
+  assert.ok(rauw, 'er moet een leads-lezing met or()-filter zijn');
+  const qs = new URL(rauw).searchParams; // .get() geeft de GEDECODEERDE waarde terug
+
+  assert.match(qs.get('select'), /eigenaar_via_link_op/);
+  assert.equal(qs.get('verwijderd_op'), 'is.null');
+  assert.equal(qs.get('order'), 'aangemaakt.desc,id.asc');
+
+  const or = qs.get('or');
+  // Twee takken: coalesce(eigenaar_via_link_op, aangemaakt) in [start, eind).
+  assert.match(or, /^\(and\(eigenaar_via_link_op\.gte\.\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  assert.match(or, /eigenaar_via_link_op\.lt\.\d{4}-\d{2}-\d{2}T/);
+  assert.match(or, /and\(eigenaar_via_link_op\.is\.null,aangemaakt\.gte\.\d{4}-\d{2}-\d{2}T/);
+  assert.match(or, /aangemaakt\.lt\.\d{4}-\d{2}-\d{2}T/);
+
+  // De RAUWE url moet de :-tekens van de timestamps encoderen (%3A), nooit
+  // letterlijk — dat was de verdachte voor een stille breuk.
+  assert.ok(rauw.includes('%3A'), 'timestamps moeten url-geencodeerd zijn (%3A)');
+  assert.ok(!/T\d{2}:\d{2}:\d{2}/.test(rauw.split('?')[1]), 'geen letterlijke : in de query-string');
+});
+
+test('leest geen leads-kolom die de kolom-dump niet kent', () => {
+  const src = readFileSync(join(ROOT, 'api/leadpot-totaal.js'), 'utf8');
+  const dump = JSON.parse(readFileSync(join(ROOT, 'tests/vast/leads-kolommen.json'), 'utf8'));
+  const bekend = new Set(dump.leads);
+
+  const selects = [];
+  const m1 = src.match(/const LEAD_SELECT\s*=\s*'([^']+)'/);
+  assert.ok(m1, 'LEAD_SELECT moet te vinden zijn');
+  selects.push(m1[1]);
+  for (const mm of src.matchAll(/from\('leads'\)\s*\.select\('([^']+)'\)/g)) selects.push(mm[1]);
+
+  const kolommen = [...new Set(selects.flatMap((s) => s.split(',').map((x) => x.trim()).filter(Boolean)))];
+  const onbekend = kolommen.filter((k) => !bekend.has(k));
+  assert.deepEqual(onbekend, [], 'leads-kolommen zonder dekking in leads-kolommen.json: ' + onbekend.join(', '));
 });

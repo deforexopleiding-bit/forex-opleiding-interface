@@ -163,7 +163,7 @@
     let body;
     if (_tot.loading && !_tot.data) body = `<div style="padding:40px;text-align:center;color:var(--text-3)">Laden…</div>`;
     else if (_tot.error && _tot.status === 403) body = `<div style="padding:24px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text-2)">Alleen Jeffrey en Maxim kunnen het totaaloverzicht zien.</div>`;
-    else if (_tot.error) body = `<div class="card" style="padding:16px;color:var(--danger)">Kon het overzicht niet laden: ${esc(_tot.error)}</div>`;
+    else if (_tot.error) body = `<div class="card" style="padding:16px;color:var(--danger)"><div style="font-weight:600;margin-bottom:4px">Kon het overzicht niet laden</div><div style="font-size:13px;line-height:1.5;word-break:break-word;white-space:pre-wrap">${esc(_tot.error)}</div></div>`;
     else {
       const d = _tot.data || {};
       const getoond = asArr(d.leads).length;
