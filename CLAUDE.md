@@ -800,7 +800,7 @@ heropent NIET auto bij inbound; `closed`/afgehandeld doet dat wel).
   CSV `factuurnummer,reden_code,reden,open_incl_btw` → preview (`lijst` op nummer, exact, nooit gokken) → droogloop (kijkt live in
   Teamleader) → batch per klik (eerst 1, dan max 10) → verslag-CSV; lijst opnieuw laden geeft het verslag terug. `crediteer-ronde-execute`
   is in zijn geheel ALLEEN super_admin. Elke credit_only-run gaat via `api/_lib/crediteer-veilig.js`: vooraf en na een fout kijken in
-  `/creditNotes.list` (nooit blind opnieuw; niet zeker = 'onzeker' en stoppen), deels betaald/deels gecrediteerd en incasso vallen af (uitzondering, eenmalig Q4 2026: `INCASSO_UITZONDERING`, 31 vaste nummers, alleen met vinkje + INCASSO typen, gelogd per factuur; na de ronde leegmaken)
+  `/creditNotes.list` (nooit blind opnieuw; niet zeker = 'onzeker' en stoppen), deels betaald/deels gecrediteerd en incasso vallen af (uitzondering, eenmalig Q4 2026: `INCASSO_UITZONDERING`, 40 vaste nummers, alleen met vinkje + INCASSO typen, gelogd per factuur; na de ronde leegmaken)
   (leesfout = geen ronde), creditnotadatum = vandaag (andere dag dan de controle → 409), één live run tegelijk (app_settings
   `crediteer_ronde_slot`). De reden per creditnota staat in audit_log `invoice.credit` (credit_notes heeft er nog geen kolom voor; plan
   voor januari). Live aan/uit = app_settings `crediteer_ronde_dry_run`. De oude uuid-scope-lader in finance-crediteer.js is niet meer bereikbaar.

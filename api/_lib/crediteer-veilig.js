@@ -187,7 +187,7 @@ export function lijktBureaufactuur(iv) {
 
 /**
  * EENMALIGE UITZONDERING (besluit Jeffrey, 30 dec 2026, kwartaaleinde Q4): deze
- * 31 facturen mogen ondanks incasso gecrediteerd worden. Alleen in de lijst-modus,
+ * 40 facturen mogen ondanks incasso gecrediteerd worden. Alleen in de lijst-modus,
  * alleen met het vinkje en bij live de bevestiging INCASSO. Een vaste lijst: elke
  * andere factuur van een klant bij incasso blijft geblokkeerd. Na de ronde leegmaken.
  */
@@ -196,6 +196,8 @@ export const INCASSO_UITZONDERING = new Set([
   2130, 2131, 2133, 2134, 2136, 2137, 2138, 2139, 2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147, 2148, 2149, 2150, 2151,
   // Klanten met een onboarding op incasso (11).
   1519, 1769, 1968, 2236, 2486, 2016, 2247, 2465, 2079, 2329, 2540,
+  // Klanten op de incassolijst, toegevoegd na de droogloop van 30 dec (9).
+  2052, 2069, 2359, 2413, 2570, 5031, 5039, 5056, 5058,
 ].map((n) => `2026/${n}`));
 export const INCASSO_WOORD = 'INCASSO';
 export const isIncassoUitzondering = (iv) => INCASSO_UITZONDERING.has(normNummer(iv?.invoice_number));
