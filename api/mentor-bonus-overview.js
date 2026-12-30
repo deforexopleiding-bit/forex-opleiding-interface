@@ -109,6 +109,17 @@ function addMonths(d, n) {
   return out;
 }
 
+// Eerste dag van de maand van d. Anker voor maand-bucketing: addMonths op een
+// dag-1-datum kan nooit via setMonth-overflow een maand overslaan. (Voor
+// termijn-datums willen we die overflow juist wel, dus die blijven addMonths
+// op de echte vervaldag gebruiken.) Zonder dit anker laat de projectie, als ze
+// op dag 29-31 vóór een korte maand wordt opgevraagd, een maand-bucket weg:
+// bv. 29 dec + 2 mnd => setMonth(13) => 29 feb bestaat niet => 1 mrt, dus
+// februari ontbreekt in de buckets.
+function maandBasis(d) {
+  return new Date(d.getFullYear(), d.getMonth(), 1);
+}
+
 function customerLabel(c) {
   if (!c) return '—';
   if (c.is_company) return c.company_name || c.email || '(klant)';
@@ -198,9 +209,10 @@ export async function computeBonusOverview(effectiveUserId) {
     // range als de hoofd-projectie zodat de frontend consistent kan renderen.
     if (rows.length === 0) {
       const now = new Date();
+      const mb = maandBasis(now);
       const projection_12m = [];
       for (let i = -6; i <= 36; i++) {
-        projection_12m.push({ month: ymKey(addMonths(now, i)), amount: 0, paid: 0, expected: 0, achterstallig: 0, breakdown: [], rest_count: 0, rest_amount: 0 });
+        projection_12m.push({ month: ymKey(addMonths(mb, i)), amount: 0, paid: 0, expected: 0, achterstallig: 0, breakdown: [], rest_count: 0, rest_amount: 0 });
       }
       return {
         ok: true,
@@ -509,8 +521,9 @@ export async function computeBonusOverview(effectiveUserId) {
     // 3) Per bonus-entry de termijnen projecteren.
     // Grouping: event_id → customer_id → projected sale.
     const now    = new Date();
+    const mb     = maandBasis(now);
     const thisYm = ymKey(now);
-    const nextYm = ymKey(addMonths(now, 1));
+    const nextYm = ymKey(addMonths(mb, 1));
 
     // monthBuckets: 43 maanden — 6 terug t/m 36 vooruit. Veld-naam
     // projection_12m blijft voor backward-compat; de frontend legt er een
@@ -525,7 +538,7 @@ export async function computeBonusOverview(effectiveUserId) {
     const monthOpen = new Map();
     const monthBreakdown = new Map();
     for (let i = -6; i <= 36; i++) {
-      const k = ymKey(addMonths(now, i));
+      const k = ymKey(addMonths(mb, i));
       monthOrder.push(k);
       monthAmount.set(k, 0);
       monthPaid.set(k, 0);
