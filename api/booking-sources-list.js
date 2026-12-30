@@ -60,7 +60,7 @@ export default async function handler(req, res) {
     {
       const { data, error } = await supabaseAdmin
         .from('booking_sources')
-        .select('id, slug, label, actief, owner_user_id, vragenlijst')
+        .select('id, slug, label, actief, owner_user_id, vragenlijst, bevestig_flow_actief')
         .order('slug');
       if (error && error.code === '42703') {
         const { data: d2, error: e2 } = await supabaseAdmin
@@ -68,7 +68,7 @@ export default async function handler(req, res) {
           .select('id, slug, label, actief')
           .order('slug');
         if (e2) throw e2;
-        bronnen = (d2 || []).map((b) => ({ ...b, owner_user_id: null, vragenlijst: true }));
+        bronnen = (d2 || []).map((b) => ({ ...b, owner_user_id: null, vragenlijst: true, bevestig_flow_actief: false }));
       } else if (error) {
         throw error;
       } else {
@@ -140,6 +140,8 @@ export default async function handler(req, res) {
       actief: !!b.actief,
       // Vragenlijst-toggle: default true (quiz aan) als de waarde ontbreekt.
       vragenlijst: b.vragenlijst !== false,
+      // Bevestig-of-vervalt-flow per bron: default false (uit) als de waarde ontbreekt.
+      bevestig_flow: b.bevestig_flow_actief === true,
       calls: tel.get(b.slug) || 0,
       is_registered: true,
       owner_user_id: b.owner_user_id || null,
@@ -149,7 +151,7 @@ export default async function handler(req, res) {
       if (bekende.has(slug)) continue;
       items.push({
         id: null, slug, label: `(onbekend) ${slug}`, actief: false,
-        vragenlijst: true, calls, is_registered: false,
+        vragenlijst: true, bevestig_flow: false, calls, is_registered: false,
       });
     }
 

@@ -56,6 +56,11 @@ export async function markeerAfspraakBevestigd(supabaseAdmin, { telefoon, tekst 
 
     if (claimed?.id) {
       console.log('[afspraak-bevestig] bevestigd_at gezet voor afspraak', match.id);
+      // Bron van de bevestiging vastleggen (fail-soft; kolom bevestigd_via komt
+      // uit de bevestig-of-vervalt-migratie — mag de webhook nooit breken).
+      try {
+        await supabaseAdmin.from('follow_up_appointments').update({ bevestigd_via: 'whatsapp' }).eq('id', match.id);
+      } catch (_) { /* soft */ }
       return { matched: true, id: match.id };
     }
     return { matched: false, reden: 'al-bevestigd' };

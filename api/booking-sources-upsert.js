@@ -70,6 +70,19 @@ export default async function handler(req, res) {
     vragenlijstVal = vragenlijstRaw;
   }
 
+  // Bevestig-of-vervalt-flow per bron aan/uit. Zelfde conventie: key weglaten =
+  // bestaande waarde intact; alleen een echte boolean geaccepteerd.
+  const bevestigFlowRaw = body.bevestig_flow;
+  let bevestigFlowVal = false;
+  let bevestigFlowProvided = false;
+  if (bevestigFlowRaw !== undefined) {
+    if (typeof bevestigFlowRaw !== 'boolean') {
+      return res.status(400).json({ error: 'bevestig_flow ongeldig (verwacht true/false)' });
+    }
+    bevestigFlowProvided = true;
+    bevestigFlowVal = bevestigFlowRaw;
+  }
+
   if (id !== null && !UUID_RE.test(id)) {
     return res.status(400).json({ error: 'id ongeldig (verwacht UUID)' });
   }
@@ -86,6 +99,7 @@ export default async function handler(req, res) {
     const p = { slug, label, actief };
     if (ownerProvided) p.owner_user_id = ownerUserId;
     if (vragenlijstProvided) p.vragenlijst = vragenlijstVal;
+    if (bevestigFlowProvided) p.bevestig_flow_actief = bevestigFlowVal;
     return p;
   };
 
@@ -96,7 +110,7 @@ export default async function handler(req, res) {
         .from('booking_sources')
         .update(buildPatch())
         .eq('id', id)
-        .select('id, slug, label, actief, owner_user_id, vragenlijst')
+        .select('id, slug, label, actief, owner_user_id, vragenlijst, bevestig_flow_actief')
         .maybeSingle();
       if (error) {
         if (error.code === '23505') return res.status(409).json({ error: `Slug '${slug}' bestaat al` });
@@ -127,7 +141,7 @@ export default async function handler(req, res) {
     const { data, error } = await supabaseAdmin
       .from('booking_sources')
       .insert(buildPatch())
-      .select('id, slug, label, actief, owner_user_id, vragenlijst')
+      .select('id, slug, label, actief, owner_user_id, vragenlijst, bevestig_flow_actief')
       .maybeSingle();
     if (error) {
       if (error.code === '23505') return res.status(409).json({ error: `Slug '${slug}' bestaat al` });

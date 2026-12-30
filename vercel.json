@@ -20,6 +20,10 @@
       "maxDuration": 300,
       "memory": 1024
     },
+    "api/cron-afspraak-bevestig.js": {
+      "maxDuration": 300,
+      "memory": 1024
+    },
     "api/crediteer-ronde-execute.js": {
       "maxDuration": 300,
       "memory": 1024
@@ -132,6 +136,10 @@
     },
     {
       "path": "/api/cron-afspraak-reminders",
+      "schedule": "*/3 * * * *"
+    },
+    {
+      "path": "/api/cron-afspraak-bevestig",
       "schedule": "*/3 * * * *"
     },
     {
